@@ -72,6 +72,46 @@ test.describe('Admin refund preview blockers', () => {
     await page.screenshot({ path: test.info().outputPath('admin-refund-override.png') });
   });
 
+  test('requires explicit provider confirmation before resubmitting an escrow partial refund', async ({ page }) => {
+    const lastAttemptAt = '2026-05-14T08:00:00.000Z';
+    const decision = '토스에서 부분환불 가능 여부 확인';
+    const review = { currentState: 'REQUESTED', requestedAt: lastAttemptAt, customerServiceCtaVisible: false,
+      operatorReview: { lastAttemptAt, refundableAmount: 100000 } };
+    const detail = confirmedBooking();
+    await page.route(`**/api/v1/admin/bookings/${BOOKING_ID}`, route => fulfillJson(route, {
+      ...detail, paymentMethod: 'VIRTUAL_ACCOUNT', paymentMethodAttribution: { ...detail.paymentMethodAttribution, label: '가상계좌' },
+      paymentInfo: { method: 'VIRTUAL_ACCOUNT', amount: 104000, status: 'DONE' }, ticketItems: [],
+    }));
+    await page.route(`**/api/v1/admin/bookings/${BOOKING_ID}/support-evidence`, route => fulfillJson(route, {
+      generatedAt: lastAttemptAt, originalOrderAmount: 104000, provider: null, refundTimeline: review,
+      rights: { seatStatesKnown: true, activeSeats: 2, cancelledSeats: 0, pendingSeats: 0, enteredSeats: 0, benefits: [] },
+      delivery: { history: [] },
+    }));
+    await page.route(`**/api/v1/admin/bookings/${BOOKING_ID}/refund-preview?**`, route => {
+      const verified = new URL(route.request().url()).searchParams.get('confirmedPartialRefundAttemptAt') === lastAttemptAt;
+      const quote = previewWithQuote();
+      return fulfillJson(route, { ...quote, refundableAmount: 100000, canRequestRefund: verified, blockedReason: verified ? null : decision,
+        cancellationQuote: { ...quote.cancellationQuote, refundableAmount: 100000, serviceFeeRefundTotal: 0 }, refundTimeline: review });
+    });
+    let body: unknown;
+    await page.route(`**/api/v1/admin/bookings/${BOOKING_ID}/refund`, route => {
+      body = route.request().postDataJSON();
+      return fulfillJson(route, { outcome: 'processing', message: '확인 중' });
+    });
+    await page.goto('/admin/bookings');
+    await page.getByRole('button', { name: /Grabit Fanmeet 예매 상세 보기/ }).click();
+    await page.getByRole('button', { name: '환불 처리' }).click();
+    await page.getByLabel('환불 사유').fill('결제사 부분환불 가능 확인');
+    const confirm = page.getByRole('button', { name: '환불 확인' });
+    await expect(confirm).toBeDisabled();
+    await page.getByLabel(decision).check();
+    await expect(confirm).toBeEnabled();
+    await page.screenshot({ path: test.info().outputPath('escrow-admin-review.png') });
+    await confirm.click();
+    await expect.poll(() => body).toMatchObject({ confirmedPartialRefundAttemptAt: lastAttemptAt,
+      fullRefundOverride: false, expectedRefundableAmount: 100000 });
+  });
+
   test('blocks the refund while the PG cannot be queried and enables it after a re-check', async ({ page }) => {
     let previewCalls = 0;
     let refundPosts = 0;

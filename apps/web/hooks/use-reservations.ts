@@ -69,10 +69,11 @@ export function useReservationDetail(id: string) {
     refetchOnWindowFocus: true,
     refetchInterval: ({ state: { data } }) => {
       if (data?.status === 'PENDING_PAYMENT') return 3000;
-      const parentPending = data?.refundTimeline && ['REQUESTED', 'SENT_TO_PG', 'PROCESSING_AT_PG'].includes(data.refundTimeline.currentState);
+      const parentPending = data?.refundTimeline && !data.refundTimeline.operatorReview && ['REQUESTED', 'SENT_TO_PG', 'PROCESSING_AT_PG'].includes(data.refundTimeline.currentState);
       const addonPending = data?.addonRefundReceipts?.some(r => r.status && ['requested', 'sent_to_pg', 'processing_at_pg'].includes(r.status));
       if (parentPending || addonPending) return 10000;
-      return false;
+      // An operator can settle the request while the buyer keeps this page open.
+      return data?.refundTimeline?.operatorReview ? 60000 : false;
     },
     refetchIntervalInBackground: false,
   });
@@ -121,6 +122,7 @@ function invalidateAfterCancellation(queryClient: ReturnType<typeof useQueryClie
 }
 
 export type AdminRefundPreviewOptions = {
+  confirmedPartialRefundAttemptAt?: string;
   fullRefundOverride?: boolean;
   enteredTicketOverride?: boolean;
 };
@@ -238,6 +240,7 @@ export function useAdminRefundPreview(
         fullRefundOverride: String(options.fullRefundOverride ?? false),
         enteredTicketOverride: String(options.enteredTicketOverride ?? false),
       });
+      if (options.confirmedPartialRefundAttemptAt) searchParams.set('confirmedPartialRefundAttemptAt', options.confirmedPartialRefundAttemptAt);
       return apiClient.get<RefundPreviewResponse>(
         `/api/v1/admin/bookings/${id}/refund-preview?${searchParams.toString()}`,
         // The refund form shows a failed preview inline with a re-check button.
@@ -256,6 +259,7 @@ export function useAdminRefund() {
       reason,
       fullRefundOverride,
       enteredTicketOverride,
+      confirmedPartialRefundAttemptAt,
       expectedRefundableAmount,
       expectedProviderRefundAmountMinor,
     }: { id: string } & AdminRefundRequest) =>
@@ -265,6 +269,7 @@ export function useAdminRefund() {
           reason,
           fullRefundOverride,
           enteredTicketOverride,
+          confirmedPartialRefundAttemptAt,
           expectedRefundableAmount,
           expectedProviderRefundAmountMinor,
         } satisfies AdminRefundRequest,

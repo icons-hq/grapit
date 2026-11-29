@@ -713,6 +713,10 @@ export function ReservationDetailView({
         </CardContent>
       </Card>
 
+      {reservation.refundTimeline?.operatorReview && (
+        <RefundTimeline timeline={reservation.refundTimeline} cancelledSeatHold={null} />
+      )}
+
       {/* Performance info */}
       <Card className="mt-4 py-4">
         <CardContent>
@@ -1001,7 +1005,7 @@ export function ReservationDetailView({
         />
       )}
 
-      {showRefundPreview && (
+      {showRefundPreview && (!reservation.refundTimeline?.operatorReview || receipts.length > 0) && (
         <Card className="mt-4 border-[#E9DFFF] bg-[#FAF7FF] py-4">
           <CardContent className="space-y-4">
             <div className="flex items-start justify-between gap-3">
@@ -1075,7 +1079,7 @@ export function ReservationDetailView({
         </Card>
       )}
 
-      {showRefundTimeline && reservation.refundTimeline && <section>
+      {showRefundTimeline && reservation.refundTimeline && !reservation.refundTimeline.operatorReview && <section>
         {receipts.length > 0 && <h3 className="mt-4 font-semibold">{refundCopy.ticket}</h3>}
         <RefundTimeline
           timeline={reservation.refundTimeline}

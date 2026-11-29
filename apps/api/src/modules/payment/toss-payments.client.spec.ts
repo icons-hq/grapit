@@ -329,6 +329,16 @@ describe('TossPaymentsClient', () => {
     );
   });
 
+  it('retains the escrow flag without leaking account details on a virtual-account lookup', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ...paidResponse, useEscrow: true,
+      isPartialCancelable: true, virtualAccount: { bankCode: '20', accountNumber: '1234567890',
+        refundReceiveAccount: { accountNumber: '1234567890', holderName: 'fixture' } } }) });
+    const snapshot = await client.queryPayment(paidResponse.paymentKey);
+    expect(snapshot).toMatchObject({ useEscrow: true, isPartialCancelable: true, virtualAccount: { bankCode: '20' } });
+    expect(snapshot.virtualAccount).not.toHaveProperty('accountNumber');
+    expect(snapshot.virtualAccount).not.toHaveProperty('refundReceiveAccount');
+  });
+
   it('queries Toss payment state with server-side secret auth', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,

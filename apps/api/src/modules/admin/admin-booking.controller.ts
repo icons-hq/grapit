@@ -41,6 +41,7 @@ const manualOpenSchema = adminSeatOperationRequestSchema.pick({
 type ManualOpenInput = Pick<AdminSeatOperationRequest, 'reason' | 'confirmed'>;
 
 const adminRefundPreviewQuerySchema = z.object({
+  confirmedPartialRefundAttemptAt: z.string().datetime().optional(),
   fullRefundOverride: z.preprocess(
     (value) => value === true || value === 'true',
     z.boolean().default(false),
@@ -99,6 +100,7 @@ export class AdminBookingController {
     return this.adminBookingService.getRefundPreview(id, {
       fullRefundOverride: query.fullRefundOverride,
       enteredTicketOverride: query.enteredTicketOverride,
+      ...(query.confirmedPartialRefundAttemptAt && { confirmedPartialRefundAttemptAt: query.confirmedPartialRefundAttemptAt }),
     });
   }
 
@@ -148,6 +150,7 @@ export class AdminBookingController {
     return this.adminBookingService.refundBooking(id, operatorUserId, body.reason, {
       fullRefundOverride: body.fullRefundOverride,
       enteredTicketOverride: body.enteredTicketOverride,
+      ...(body.confirmedPartialRefundAttemptAt && { confirmedPartialRefundAttemptAt: body.confirmedPartialRefundAttemptAt }),
       // Amounts confirmed in the preview; RefundService answers 409 when the
       // current quote differs (e.g. a fee tier boundary passed meanwhile).
       ...(body.expectedRefundableAmount !== undefined

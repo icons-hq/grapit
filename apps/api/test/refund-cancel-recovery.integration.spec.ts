@@ -441,6 +441,109 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     expect(reservation!.status).toBe('CANCELLED');
   });
 
+
+  it.each(['policy', 'full'] as const)('holds a rejected escrow partial refund for one operator decision (%s)', async resolution => {
+    const f = await purchase({ price: 380000, ticketCount: 1 });
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
+      .where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { method: '가상계좌', useEscrow: true });
+    let rejected = true;
+    const toss = provider(f.snapshot, { fail: () => rejected
+      ? new TossPaymentError('NOT_ALLOWED_PARTIAL_REFUND', '부분환불 거절', 403) : null });
+    const service = new RefundService(db, toss as never, finalizer());
+    const request = () => service.requestRefund(f.reservation.id, f.userId, '예매 취소');
+    await Promise.all([request(), request()]);
+    const first = await refundOf(f.reservation.id);
+    const replay = await request();
+    expect(replay).toMatchObject({ idempotent: true, canRequestRefund: false, refundableAmount: 380000,
+      refundTimeline: { currentState: 'REQUESTED', operatorReview: { refundableAmount: 380000 },
+        requestedAt: first.requestedAt.toISOString() } });
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    expect((await service.getRefundPreview(f.reservation.id, f.userId)).canRequestRefund).toBe(false);
+    const booking = new HistoricalSeatCancellationFixture(db, toss as never, {} as never, {} as never,
+      {} as never, {} as never, qr, undefined, undefined, finalizer());
+    const detail = await booking.getReservationDetail(f.reservation.id, f.userId);
+    expect(detail.refundTimeline).toEqual(replay.refundTimeline);
+    expect(detail.ticketItems[0]?.status).toBe('ACTIVE');
+    expect(detail.cancellationRecovery).toBeNull();
+    await expect(service.requestAdminRefund(f.reservation.id, adminId, '기본 재시도')).rejects.toThrow('부분환불');
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+
+    await expect(service.requestAdminRefund(f.reservation.id, adminId, '오래된 확인', {
+      confirmedPartialRefundAttemptAt: f.reservation.createdAt.toISOString(),
+    })).rejects.toThrow('최근 환불 요청');
+    f.snapshot.isPartialCancelable = false;
+    await expect(service.requestAdminRefund(f.reservation.id, adminId, '이제 불가능한 부분환불', {
+      confirmedPartialRefundAttemptAt: first.requestedAt.toISOString(),
+    })).rejects.toThrow('토스에서 현재');
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    f.snapshot.isPartialCancelable = true;
+    rejected = false;
+    const options = resolution === 'full' ? { fullRefundOverride: true }
+      : { confirmedPartialRefundAttemptAt: first.requestedAt.toISOString() };
+    const preview = await service.getAdminRefundPreview(f.reservation.id, options);
+    const expected = resolution === 'full' ? 382000 : 380000;
+    expect(preview.refundableAmount).toBe(expected);
+    const result = await service.requestAdminRefund(f.reservation.id, adminId, '운영자 확인', {
+      ...options, expectedRefundableAmount: expected, expectedProviderRefundAmountMinor: expected,
+    });
+    expect(result.refundTimeline?.currentState).toBe('COMPLETED');
+    expect(f.snapshot.balanceAmount).toBe(382000 - expected);
+    expect(f.snapshot.cancels).toHaveLength(1);
+  });
+
+  it('routes a frozen escrow refund to review once when the retry worker observes a partial-refund restriction', async () => {
+    const f = await purchase({ ticketCount: 1 });
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
+      .where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { useEscrow: true, isPartialCancelable: false });
+    const toss = provider(f.snapshot);
+    toss.queryPayment.mockResolvedValueOnce(structuredClone(f.snapshot)).mockRejectedValueOnce(new Error('provider unavailable'));
+    const service = new RefundService(db, toss as never, finalizer());
+    await service.requestRefund(f.reservation.id, f.userId, '취소 요청');
+    const pending = await refundOf(f.reservation.id);
+    expect(pending.status).toBe('sent_to_pg');
+    const worker = new RefundCancelRetryWorker(db, toss as never, finalizer());
+    await worker.handleJob({ refundId: pending.id, attempt: pending.retryCount + 1 });
+    const replay = await service.requestRefund(f.reservation.id, f.userId, '다시 요청');
+    expect(replay.refundTimeline?.operatorReview?.refundableAmount).toBe(50000);
+    expect(await worker.handleJob({ refundId: pending.id, attempt: pending.retryCount + 2 })).toEqual({ status: 'already_terminal' });
+    expect(toss.cancelPayment).not.toHaveBeenCalled();
+  });
+
+  it('uses the earliest recorded virtual-account rejection for legacy buyers and verified operator retries', async () => {
+    const f = await purchase({ price: 380000, ticketCount: 1 });
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
+      .where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { useEscrow: true, isPartialCancelable: false });
+    const toss = provider(f.snapshot);
+    const service = new RefundService(db, toss as never, finalizer());
+    await service.requestRefund(f.reservation.id, f.userId, '예매 취소');
+    const current = await refundOf(f.reservation.id);
+    const metadata = current.providerMetadata as Record<string, unknown>;
+    expect(current.resultCode).toBe('NOT_PARTIAL_CANCELABLE');
+    expect(toss.cancelPayment).not.toHaveBeenCalled();
+
+    // Historical rows have no review marker. A later retry can have a different fee tier.
+    const originalAt = new Date(current.requestedAt.getTime() - 86400000).toISOString();
+    const original = { requestedAt: originalAt, rightsRestoredAt: originalAt, resultCode: 'NOT_ALLOWED_PARTIAL_REFUND',
+      cancelRequest: metadata.cancelRequest, cancellationQuote: metadata.cancellationQuote };
+    await db.update(refunds).set({ resultCode: 'NOT_ALLOWED_PARTIAL_REFUND', providerMetadata: {
+      ...metadata, manualReviewRequired: undefined, previousAttempts: [original],
+    } }).where(eq(refunds.id, current.id));
+    // A fresh quote under today's show-date tier would retain an additional 30%.
+    await db.update(showtimes).set({ dateTime: new Date(Date.now() + 86400000) }).where(eq(showtimes.id, f.showtime.id));
+    const sameReceipt = await service.requestRefund(f.reservation.id, f.userId, '다시 요청');
+    expect(sameReceipt).toMatchObject({ canRequestRefund: false, refundableAmount: 380000, refundTimeline: { requestedAt: originalAt } });
+    expect(toss.cancelPayment).not.toHaveBeenCalled();
+    f.snapshot.isPartialCancelable = true;
+    const settled = await service.requestAdminRefund(f.reservation.id, adminId, '토스 확인', {
+      confirmedPartialRefundAttemptAt: current.requestedAt.toISOString(), expectedRefundableAmount: 380000,
+    });
+    expect(settled.refundTimeline?.currentState).toBe('COMPLETED');
+    expect(f.snapshot.balanceAmount).toBe(2000);
+  });
+
   it('reports a PG-rejected admin refund to the admin as rights restored (u03 x u14 contract)', async () => {
     const f = await purchase();
     // A definite provider rejection that left the balance untouched: RefundService restores the rights.

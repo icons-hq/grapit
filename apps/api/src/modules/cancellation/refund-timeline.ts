@@ -1,5 +1,6 @@
 import type { RefundTimeline, RefundPreviewResponse, ReservationDetail } from '@grabit/shared';
 import type { refunds, ticketItems } from '../../database/schema/index.js';
+import { getVirtualAccountRefundReview } from './virtual-account-refund-review.js';
 type RefundRecord = typeof refunds.$inferSelect;
 type RefundStateMachineStatus = RefundRecord['status'];
 export const REFUND_FOLLOW_UP_DELAY_MS = 3 * 24 * 60 * 60 * 1000;
@@ -21,6 +22,12 @@ const REFUND_TIMELINE_STATE_MAP: Record<
 };
 
 export function toRefundTimeline(refund: RefundRecord, now: Date = new Date()): RefundTimeline {
+  const review = getVirtualAccountRefundReview(refund);
+  if (review) {
+    return { currentState: 'REQUESTED', requestedAt: review.requestedAt,
+      operatorReview: { lastAttemptAt: refund.requestedAt.toISOString(), refundableAmount: review.quote.refundableAmount },
+      expectedDepositAt: null, customerServiceCtaVisible: false };
+  }
   // Historical expected_deposit_at values were created locally as +3 days.
   // Keep the processing follow-up threshold separate from issuer settlement.
   const isDelayed = refund.status !== 'completed'
@@ -36,6 +43,14 @@ export function toRefundTimeline(refund: RefundRecord, now: Date = new Date()): 
     expectedDepositAt: null,
     customerServiceCtaVisible: refund.customerServiceCtaVisible || isDelayed,
   };
+}
+
+export function reservationRefundTimeline(refund: RefundRecord | null | undefined, items: Array<typeof ticketItems.$inferSelect>): RefundTimeline | null {
+  if (refund) {
+    const timeline = toRefundTimeline(refund);
+    if (timeline.operatorReview || !hasRestoredRefundRights(refund)) return timeline;
+  }
+  return ticketItemRefundTimeline(items);
 }
 
 export function ticketItemRefundTimeline(items: Array<typeof ticketItems.$inferSelect>): RefundTimeline | null {

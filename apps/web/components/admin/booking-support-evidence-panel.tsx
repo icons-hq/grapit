@@ -22,7 +22,7 @@ export function BookingSupportEvidencePanel({ bookingId }: { bookingId: string }
       <div><dt className="text-gray-500">결제사 원 청구액</dt><dd>{provider ? provider.originalAmountMinor === null ? `${provider.currency} · 청구액 미확인`
         : `${provider.currency} ${(provider.originalAmountMinor / (provider.currency === 'USD' ? 100 : 1)).toLocaleString('ko-KR', { minimumFractionDigits: provider.currency === 'USD' ? 2 : 0 })}` : '결제 기록 없음'}</dd></div>
       <div><dt className="text-gray-500">PG 최신 상태 대조</dt><dd>{provider?.checkedAt ? `${provider.checkStatus ?? '결과 미확인'} · ${date(provider.checkedAt)}` : '미조회 · 아래 상태는 저장된 처리 기록입니다.'}</dd></div>
-      <div><dt className="text-gray-500">환불 진행</dt><dd>{refund ? `${phaseLabels[refund.currentState] ?? refund.currentState} · 요청 ${date(refund.requestedAt)}` : '진행 중이거나 완료된 취소 기록 없음'}</dd></div>
+      <div><dt className="text-gray-500">환불 진행</dt><dd>{refund ? `${refund.operatorReview ? '취소 요청 접수 · 운영자 확인 중' : phaseLabels[refund.currentState] ?? refund.currentState} · 요청 ${date(refund.requestedAt)}` : '진행 중이거나 완료된 취소 기록 없음'}</dd></div>
       {data.refundProviderAmount && <div><dt className="text-gray-500">확정된 결제사 누적 취소액</dt><dd>{data.refundProviderAmount.currency} {data.refundProviderAmount.amountDecimal}</dd></div>}
       {refund?.completedAt && <div><dt className="text-gray-500">결제사 취소 완료 시각</dt><dd>{date(refund.completedAt)} · 카드사 반영일은 미확인</dd></div>}
       <div><dt className="text-gray-500">좌석 권리</dt><dd>{data.rights.seatStatesKnown ? `유효 ${data.rights.activeSeats}석 · 취소 대기 ${data.rights.pendingSeats}석 · 취소 ${data.rights.cancelledSeats}석 · 입장 ${data.rights.enteredSeats}석` : '기존 예매의 좌석별 권리 기록이 없어 추가 확인이 필요합니다.'}</dd></div>

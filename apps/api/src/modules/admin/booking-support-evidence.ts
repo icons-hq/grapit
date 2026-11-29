@@ -3,7 +3,7 @@ import { asc, eq } from 'drizzle-orm';
 import type { AdminBookingSupportEvidence } from '@grabit/shared';
 import type { DrizzleDB } from '../../database/drizzle.provider.js';
 import { payments, refunds, reservations, reservationPaymentFailureDiagnostics, tickets, ticketItems, ticketBenefitEntitlements } from '../../database/schema/index.js';
-import { hasRestoredRefundRights, reservationProviderRefund, ticketItemRefundTimeline, toRefundTimeline } from '../cancellation/refund-timeline.js';
+import { reservationProviderRefund, reservationRefundTimeline } from '../cancellation/refund-timeline.js';
 
 /** Read-only support view: no credential issuance, mail dispatch or PG request. */
 export async function readBookingSupportEvidence(db: DrizzleDB, id: string): Promise<AdminBookingSupportEvidence> {
@@ -36,7 +36,7 @@ export async function readBookingSupportEvidence(db: DrizzleDB, id: string): Pro
       : currency === payment.providerChargeCurrency ? payment.providerChargeAmountMinor : null,
     storedStatus: payment.status, approvedAt: payment.paidAt?.toISOString() ?? null,
     checkedAt: diagnostic?.checkedAt?.toISOString() ?? null, checkStatus: diagnostic?.checkStatus ?? null } : null,
-    refundTimeline: refund && !hasRestoredRefundRights(refund) ? toRefundTimeline(refund) : ticketItemRefundTimeline(items),
+    refundTimeline: reservationRefundTimeline(refund, items),
     refundProviderAmount: reservationProviderRefund(items, refund, payment),
     rights: { seatStatesKnown: items.length > 0 || order.status !== 'CONFIRMED',
       activeSeats: items.filter((item) => item.status === 'active').length,
