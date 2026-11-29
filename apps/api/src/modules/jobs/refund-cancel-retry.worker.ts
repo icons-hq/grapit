@@ -449,7 +449,9 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         );
       }
       if (command.options.cancelAmount !== undefined && queried.isPartialCancelable !== true) {
-        if (cancellationQuote && amountSnapshot && storedCommand?.options.idempotencyKey) {
+        const escrowDenied = command.options.sealedRefundAccount && queried.useEscrow === true && queried.isPartialCancelable === false
+          && Boolean(amountSnapshot && hasUnchangedCancellationBalance(queried, amountSnapshot)) && !hasProviderCancelForCommand(queried, command);
+        if (!escrowDenied && cancellationQuote && amountSnapshot && storedCommand?.options.idempotencyKey) {
           const { updated, jobId } = await deferPolicyRefund(this.db, this.pgBoss, this.logger, context.refund,
             nextRetryCount, queried, storedCommand.options.idempotencyKey);
           if (!updated) return { status: 'stale_job' };

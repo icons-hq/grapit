@@ -143,6 +143,7 @@ export const paymentMethodSchema = z.object({
 });
 
 export const refundTimelineSchema = z.object({
+  operatorReview: z.object({ lastAttemptAt: isoDatetime('최근 환불 요청 시각'), refundableAmount: z.number().int().nonnegative() }).optional(),
   currentState: z.enum([
     'REQUESTED',
     'SENT_TO_PG',
@@ -386,6 +387,7 @@ export const adminRefundSchema = z.object({
     .max(200, '환불 사유는 200자 이내로 입력해주세요'),
   fullRefundOverride: z.boolean().default(false),
   enteredTicketOverride: z.boolean().default(false),
+  confirmedPartialRefundAttemptAt: isoDatetime('부분환불 가능 확인 대상 요청 시각').optional(),
   // Amounts the operator confirmed in the refund preview. The server rejects
   // the refund with 409 when its current quote no longer matches them.
   expectedRefundableAmount: z.number().int().nonnegative().optional(),

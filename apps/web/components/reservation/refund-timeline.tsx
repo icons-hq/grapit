@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/cn';
 import { getVisibleCopy, type VisibleCopy } from '@/lib/i18n/visible-copy';
+import { getCancellationCopy } from '@/lib/i18n/cancellation-copy';
 import { getClientLocale } from '@/lib/i18n/client-copy';
 import type {
   CancelledSeatHold,
@@ -144,6 +145,17 @@ export function RefundTimeline({
 }) {
   const locale = getClientLocale();
   const copy = getVisibleCopy(locale).reservation.refund;
+  if (timeline.operatorReview) {
+    const reviewCopy = getCancellationCopy(locale);
+    const amount = new Intl.NumberFormat(locale, { style: 'currency', currency: 'KRW' }).format(timeline.operatorReview.refundableAmount);
+    return <Card className="mt-4 border-[#E9DFFF] bg-[#FAF7FF] py-4">
+      <CardContent className="space-y-2" role="status">
+        <h2 className="font-semibold">{reviewCopy.reviewTitle}</h2>
+        <p className="text-sm">{reviewCopy.reviewDescription}</p>
+        <p className="text-sm">{formatDateTime(timeline.requestedAt, locale)} · {reviewCopy.reviewAmount} {amount}</p>
+      </CardContent>
+    </Card>;
+  }
   const timelineSteps = getTimelineSteps(copy).filter((step) => step.state !== 'FAILED' || timeline.currentState === 'FAILED');
   const expectedDepositAt = formatDateTime(timeline.expectedDepositAt, locale);
   const releaseAt = formatDateTime(cancelledSeatHold?.releaseAt, locale);

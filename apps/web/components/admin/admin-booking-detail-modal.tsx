@@ -193,6 +193,7 @@ function canManualOpenCancelledSeats(booking: AdminBookingDetail): boolean {
 }
 
 export interface AdminRefundRequestOptions {
+  confirmedPartialRefundAttemptAt?: string;
   fullRefundOverride: boolean;
   enteredTicketOverride: boolean;
   /**
@@ -252,17 +253,20 @@ export function AdminBookingDetailModal({
   const [showRefundForm, setShowRefundForm] = useState(false);
   const [refundReason, setRefundReason] = useState('');
   const [fullRefundOverride, setFullRefundOverride] = useState(false);
+  const [confirmedAttempt, setConfirmedAttempt] = useState<string>();
+  const confirmedPartialRefundAttemptAt = fullRefundOverride ? undefined : confirmedAttempt;
   const [
     enteredTicketOverride,
     setEnteredTicketOverride,
   ] = useState(false);
   const refundPreviewQuery = useAdminRefundPreview(
     open && showRefundForm ? bookingId : null,
-    { fullRefundOverride, enteredTicketOverride },
+    { fullRefundOverride, enteredTicketOverride, confirmedPartialRefundAttemptAt },
     open && showRefundForm && Boolean(bookingId) && canAdminRefund,
   );
   const refundPreview = refundPreviewQuery.data;
   const refundQuote = refundPreview?.cancellationQuote ?? null;
+  const review = refundPreview?.refundTimeline?.operatorReview;
   const refundPreviewCalculating =
     refundPreviewQuery.isLoading || refundPreviewQuery.isFetching;
   // Display priority: a preview that could not be read (network, 5xx) or a PG that could not be
@@ -298,7 +302,8 @@ export function AdminBookingDetailModal({
     || refundPreviewQuery.isError
     || previewNeedsRecheck
     || refundQuote === null
-    || refundBlockedReason !== null;
+    || refundBlockedReason !== null
+    || Boolean(review && !fullRefundOverride && confirmedAttempt !== review.lastAttemptAt);
   const [showManualOpenForm, setShowManualOpenForm] = useState(false);
   const [manualOpenReason, setManualOpenReason] = useState('');
   const manualOpenMutation = useAdminManualOpenSeat();
@@ -308,6 +313,7 @@ export function AdminBookingDetailModal({
       setShowRefundForm(false);
       setRefundReason('');
       setFullRefundOverride(false);
+      setConfirmedAttempt(undefined);
       setEnteredTicketOverride(false);
       setShowManualOpenForm(false);
       setManualOpenReason('');
@@ -337,6 +343,7 @@ export function AdminBookingDetailModal({
     onRefund(bookingId, refundReason.trim(), {
       fullRefundOverride,
       enteredTicketOverride,
+      ...(review && confirmedPartialRefundAttemptAt ? { confirmedPartialRefundAttemptAt } : {}),
       expectedRefundableAmount: refundQuote.refundableAmount,
       ...(refundPreview?.providerRefund
         ? { expectedProviderRefundAmountMinor: refundPreview.providerRefund.amountMinor }
@@ -703,6 +710,12 @@ export function AdminBookingDetailModal({
 
             {!recoveryMode && (
               <div className="space-y-3 rounded-lg border border-gray-200 p-4">
+                {review && !fullRefundOverride && <label className="flex items-start gap-3">
+                  <Checkbox checked={confirmedAttempt === review.lastAttemptAt}
+                    onCheckedChange={checked => setConfirmedAttempt(checked === true ? review.lastAttemptAt : undefined)}
+                    aria-label="토스에서 부분환불 가능 여부 확인" />
+                  <span className="text-sm">토스에서 이 거래의 최초 접수 금액 {formatWon(review.refundableAmount)} 부분환불이 가능하다고 확인했습니다.</span>
+                </label>}
                 <label className="flex items-start gap-3">
                   <Checkbox
                     checked={fullRefundOverride}
@@ -746,6 +759,7 @@ export function AdminBookingDetailModal({
                   setShowRefundForm(false);
                   setRefundReason('');
                   setFullRefundOverride(false);
+                  setConfirmedAttempt(undefined);
                   setEnteredTicketOverride(false);
                 }}
               >

@@ -1001,7 +1001,7 @@ export function ReservationDetailView({
         />
       )}
 
-      {showRefundPreview && (
+      {showRefundPreview && (!reservation.refundTimeline?.operatorReview || receipts.length > 0) && (
         <Card className="mt-4 border-[#E9DFFF] bg-[#FAF7FF] py-4">
           <CardContent className="space-y-4">
             <div className="flex items-start justify-between gap-3">

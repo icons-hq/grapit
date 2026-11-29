@@ -58,7 +58,7 @@ import {
 import { calculateTicketItemCancellationQuote } from '../cancellation/ticket-cancellation-policy.js';
 import { addonRefundProducts, prepareTicketAddonRefunds } from '../cancellation/ticket-addon-refunds.js';
 import type { TicketItemCancellationCommand } from '../../database/schema/ticket-items.js';
-import { toRefundTimeline, ticketItemRefundTimeline, hasStoredZeroRefund, hasRestoredRefundRights, reservationProviderRefund, reservationCancellationRecovery } from '../cancellation/refund-timeline.js';
+import { toRefundTimeline, ticketItemRefundTimeline, reservationRefundTimeline, hasStoredZeroRefund, hasRestoredRefundRights, reservationProviderRefund, reservationCancellationRecovery } from '../cancellation/refund-timeline.js';
 import {
   TossPaymentError,
   TossPaymentsClient,
@@ -1831,8 +1831,7 @@ export class ReservationService {
         }, { forceCancelOnly: true }),
         allowedPaymentMethods: [...resolveEnforcedAllowedPaymentMethods(row.policy?.allowedPaymentMethods)],
       },
-      refundTimeline: row.refund && !hasRestoredRefundRights(row.refund)
-        ? toRefundTimeline(row.refund) : ticketItemRefundTimeline(ticketItemRows),
+      refundTimeline: reservationRefundTimeline(row.refund, ticketItemRows),
       cancelledSeatHold: null,
       cancellationRecovery: reservationCancellationRecovery(ticketItemRows, row.refund ?? null),
       refundProviderAmount: reservationProviderRefund(ticketItemRows, row.refund ?? null, payment ?? undefined),

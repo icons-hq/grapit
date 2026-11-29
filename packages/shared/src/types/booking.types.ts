@@ -165,6 +165,7 @@ export type RefundTimelineState =
   | 'FAILED';
 
 export interface RefundTimeline {
+  operatorReview?: { lastAttemptAt: string; refundableAmount: number };
   currentState: RefundTimelineState;
   requestedAt: string;
   sentToPgAt?: string | null;
@@ -600,4 +601,5 @@ export interface AdminRefundRequest extends Partial<CancellationExpectation> {
   reason: string;
   fullRefundOverride?: boolean;
   enteredTicketOverride?: boolean;
+  confirmedPartialRefundAttemptAt?: string;
 }

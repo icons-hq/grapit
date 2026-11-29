@@ -196,6 +196,24 @@ test.describe('phase26 QR visibility', () => {
     await expectNoRawSecrets(page);
   });
 
+  test('shows one operator review receipt for an escrow refund and keeps the active QR', async ({ page }) => {
+    await enableBooking(page);
+    await mockAuthenticatedSession(page);
+    await page.route(/\/api\/v1\/reservations\/phase26-qr-reservation(?:\?.*)?$/, route => route.fulfill({
+      json: createReservationDetail({ refundTimeline: {
+        currentState: 'REQUESTED', requestedAt: '2026-11-27T22:54:25.900Z', customerServiceCtaVisible: false,
+        operatorReview: { lastAttemptAt: '2026-11-28T23:01:10.908Z', refundableAmount: 380000 },
+      } }),
+    }));
+    await page.goto('/mypage/reservations/phase26-qr-reservation');
+    const receipt = page.getByRole('status').filter({ hasText: '운영자 확인 중' });
+    await expect(receipt).toBeVisible();
+    await expect(receipt).toContainText('380,000');
+    await expect(page.getByRole('button', { name: '예매 취소', exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('qr-ticket-image')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('escrow-buyer-review.png'), fullPage: true });
+  });
+
   test('My Page reservation detail exposes a real active QR image without raw tokens', async ({ page }) => {
     await enableBooking(page);
     await mockAuthenticatedSession(page);

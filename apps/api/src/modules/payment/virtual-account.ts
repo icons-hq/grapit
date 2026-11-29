@@ -70,6 +70,7 @@ export function issueVirtualAccountMetadata(payment: TossPaymentResponse, encode
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(refund.data), 'utf8'), cipher.final()]);
   return {
     virtualAccount: details.data,
+    ...(typeof payment.useEscrow === 'boolean' ? { useEscrow: payment.useEscrow } : {}),
     depositSecretHash: createHash('sha256').update(payment.secret).digest('hex'),
     sealedRefundAccount: [iv, cipher.getAuthTag(), ciphertext].map(part => part.toString('base64')).join('.'),
   };

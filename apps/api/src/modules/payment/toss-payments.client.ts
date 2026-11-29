@@ -60,6 +60,7 @@ export interface TossPaymentResponse {
   /** `Payment.easyPay`; `provider` is the 간편결제사 code (e.g. `토스페이`, `TOSSPAY`). */
   easyPay?: { provider?: string | null } | null;
   isPartialCancelable?: boolean;
+  useEscrow?: boolean;
   totalAmount: number;
   currency?: string;
   balanceAmount?: number;
@@ -98,6 +99,7 @@ function minimizeVirtualAccountSnapshot(payment: TossPaymentResponse): TossPayme
   return { paymentKey: payment.paymentKey, orderId: payment.orderId, method: payment.method,
     mId: payment.mId, currency: payment.currency, totalAmount: payment.totalAmount, balanceAmount: payment.balanceAmount,
     status: payment.status, lastTransactionKey: payment.lastTransactionKey, approvedAt: payment.approvedAt, isPartialCancelable: payment.isPartialCancelable,
+    useEscrow: payment.useEscrow,
     cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired } };
 }
 

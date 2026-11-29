@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { quoteBuyerRefund } from '../cancellation/ticket-addon-refunds.js';
 import { calculateTicketItemCancellationQuote } from '../cancellation/ticket-cancellation-policy.js';
 import { restoreRejectedRefundRights } from '../cancellation/refund-rights-restoration.js';
+import { getVirtualAccountRefundReview } from '../cancellation/virtual-account-refund-review.js';
 import { toRefundTimeline, hasRestoredRefundRights, REFUND_FOLLOW_UP_DELAY_MS } from '../cancellation/refund-timeline.js';
 export { toRefundTimeline } from '../cancellation/refund-timeline.js';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
@@ -92,6 +93,7 @@ type RefundRequestActor =
 export type AdminRefundRequestOptions = Partial<CancellationExpectation> & {
   fullRefundOverride?: boolean;
   enteredTicketOverride?: boolean;
+  confirmedPartialRefundAttemptAt?: string;
 };
 
 export interface RefundPreviewResponse {
@@ -550,6 +552,9 @@ export class RefundService {
     }
 
     const preview = this.buildPreview(context, existingRefund, options);
+    if (preview.refundTimeline?.operatorReview && !preview.canRequestRefund) {
+      return { ...preview, blockedReason: '가상계좌 부분환불이 거절되어 운영자 확인 중입니다. 토스에서 원래 금액의 부분환불 가능 여부를 확인하거나, 수수료 면제 승인 후 전액 환불을 선택해주세요.' };
+    }
     if (!preview.canRequestRefund || !preview.cancellationQuote) return preview;
     // Same provider amount and PG balance check as the buyer preview, so the operator confirms the exact
     // PG cancel amount (incl. USD minor units) that requestAdminRefund later compares against. A quote that
@@ -558,6 +563,7 @@ export class RefundService {
     const providerCheck = await this.checkProviderRefundBalance(context, preview.cancellationQuote, {
       audience: 'admin',
       tolerateQueryFailure: true,
+      requirePartialCancelable: Boolean(preview.refundTimeline?.operatorReview && !options.fullRefundOverride),
     });
     if (!providerCheck.providerRefund) {
       return {
@@ -700,6 +706,10 @@ export class RefundService {
       return this.recoverExistingRefundForAdmin(context, existingRefund, actor);
     }
 
+    const review = getVirtualAccountRefundReview(existingRefund);
+    if (review && actor.kind === 'user') return this.respondToExistingRefund(context, existingRefund!);
+    this.assertReviewedPartialRefund(existingRefund, options, Boolean(review));
+
     if (context.reservation.status !== 'CONFIRMED') {
       throw new BadRequestException('환불 가능한 예매 상태가 아닙니다');
     }
@@ -709,7 +719,7 @@ export class RefundService {
       throw new ForbiddenException(windowBlock);
     }
 
-    let cancellationQuote = this.buildFullReservationCancellationQuote(context, options);
+    let cancellationQuote = this.buildFullReservationCancellationQuote(context, options, review?.quote);
     const localOnly = cancellationQuote.refundableAmount === 0;
     if (!localOnly && !canBuildFullReservationPaymentCancelRequest({
       payment: context.payment,
@@ -722,7 +732,7 @@ export class RefundService {
     }
 
     if (!localOnly) {
-      await this.assertProviderBalanceBeforeRevocation(context, cancellationQuote, actor);
+      await this.assertProviderBalanceBeforeRevocation(context, cancellationQuote, actor, Boolean(review && !options.fullRefundOverride));
     }
 
     const requestedRefund = await this.insertRequestedRefund(
@@ -732,7 +742,7 @@ export class RefundService {
       cancellationQuote,
       options,
     );
-    if (requestedRefund.status !== 'requested') {
+    if (requestedRefund.reused || requestedRefund.status !== 'requested') {
       return this.respondToExistingRefund(context, requestedRefund);
     }
     cancellationQuote = getStoredCancellationQuote(requestedRefund) ?? cancellationQuote;
@@ -814,7 +824,9 @@ export class RefundService {
           }
           throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '결제사 환불 잔액을 대조해야 합니다');
         } else if (command.options.cancelAmount !== undefined && current.isPartialCancelable !== true) {
-          if (expectedIdempotencyKey) {
+          const escrowDenied = command.options.sealedRefundAccount && current.useEscrow === true
+            && current.isPartialCancelable === false && !hasProviderCancelForCommand(current, command);
+          if (expectedIdempotencyKey && !escrowDenied) {
             const { updated, jobId } = await deferPolicyRefund(this.db, this.pgBoss, this.logger, refund,
               refund.retryCount, current, expectedIdempotencyKey);
             return this.buildRequestResponse(context, updated ?? await this.loadRefundById(refund.id),
@@ -1207,11 +1219,13 @@ export class RefundService {
     context: ReservationRefundContext,
     cancellationQuote: FullReservationCancellationQuote,
     actor: RefundRequestActor,
+    requirePartialCancelable = false,
   ): Promise<void> {
     const check = await this.checkProviderRefundBalance(context, cancellationQuote, {
       audience: actor.kind,
       tolerateQueryFailure: true,
-      balanceOnly: true,
+      balanceOnly: !requirePartialCancelable,
+      requirePartialCancelable,
     });
     if (check.providerCheckUnavailable && actor.kind === 'admin') {
       throw new ServiceUnavailableException(ADMIN_REFUND_PROVIDER_CHECK_UNAVAILABLE_MESSAGE);
@@ -1233,6 +1247,7 @@ export class RefundService {
       tolerateQueryFailure?: boolean;
       /** Block only on a provider balance that is known and differs from the ledger. */
       balanceOnly?: boolean;
+      requirePartialCancelable?: boolean;
     },
   ): Promise<{
     providerRefund: ReturnType<typeof describePaymentCancellation> | null;
@@ -1282,6 +1297,8 @@ export class RefundService {
       blockedReason = options.audience === 'admin'
         ? '결제사 환불 잔액이 예매 기록과 다릅니다. 결제사 취소 내역을 대조한 뒤 처리해주세요.'
         : '결제사 환불 잔액을 확인해야 합니다. 고객센터로 문의해주세요.';
+    } else if (options.requirePartialCancelable && provider.isPartialCancelable !== true) {
+      blockedReason = '토스에서 현재 이 거래의 부분환불을 허용하지 않습니다.';
     }
 
     return { providerRefund, blockedReason, providerCheckUnavailable: false };
@@ -1294,22 +1311,26 @@ export class RefundService {
     quoteOverride?: FullReservationCancellationQuote | null,
   ): RefundPreviewResponse {
     const holdWindow = this.resolveHoldWindowMinutes(context.bookingPolicy);
-    const cancellationQuote = quoteOverride !== undefined
-      ? quoteOverride
+    const review = getVirtualAccountRefundReview(refund);
+    const operatorDecision = options.fullRefundOverride || (refund && options.confirmedPartialRefundAttemptAt === refund.requestedAt.toISOString());
+    const awaitingDecision = review && !operatorDecision;
+    const cancellationQuote = quoteOverride !== undefined ? quoteOverride
+      : awaitingDecision ? review.quote
       : refund && !hasRestoredRefundRights(refund)
         ? getStoredCancellationQuote(refund)
-        : this.buildFullReservationCancellationQuote(context, options);
+        : this.buildFullReservationCancellationQuote(context, options, review?.quote);
 
     return {
       reservationId: context.reservation.id,
       reservationNumber: context.reservation.reservationNumber,
       paymentKey: context.payment.paymentKey,
       refundableAmount: cancellationQuote?.refundableAmount ?? context.payment.amount,
-      canRequestRefund: context.reservation.status === 'CONFIRMED' && (!refund || hasRestoredRefundRights(refund)),
+      canRequestRefund: context.reservation.status === 'CONFIRMED' && !awaitingDecision && (!refund || hasRestoredRefundRights(refund)),
       cancelledSeatHoldWindowMinutes: holdWindow,
       refundTimeline: refund ? toRefundTimeline(refund) : null,
       cancellationQuote,
-      providerRefund: refund ? getRefundProviderMetadata(refund.providerMetadata).providerRefund as RefundPreviewResponse['providerRefund'] : null,
+      providerRefund: awaitingDecision ? { currency: 'KRW', amountMinor: review.quote.refundableAmount, amountDecimal: String(review.quote.refundableAmount) }
+        : refund ? getRefundProviderMetadata(refund.providerMetadata).providerRefund as RefundPreviewResponse['providerRefund'] : null,
     };
   }
 
@@ -1346,9 +1367,17 @@ export class RefundService {
     };
   }
 
+  private assertReviewedPartialRefund(refund: RefundRecord | null, options: AdminRefundRequestOptions, underReview: boolean): void {
+    if (options.fullRefundOverride || (!underReview && options.confirmedPartialRefundAttemptAt === undefined)) return;
+    if (!underReview || !options.confirmedPartialRefundAttemptAt || options.confirmedPartialRefundAttemptAt !== refund?.requestedAt.toISOString()) {
+      throw new ConflictException('최근 환불 요청을 조회한 뒤 토스에서 부분환불 가능 여부를 확인해주세요.');
+    }
+  }
+
   protected buildFullReservationCancellationQuote(
     context: ReservationRefundContext,
     options: AdminRefundRequestOptions = {},
+    reviewedQuote?: CancellationQuote,
   ): FullReservationCancellationQuote {
     if (context.ticketItems.some((ticketItem) => ticketItem.status === 'cancellation_pending')) {
       throw new ConflictException(
@@ -1371,6 +1400,17 @@ export class RefundService {
       throw new ForbiddenException('입장 처리된 티켓은 관리자 강제 취소로만 취소할 수 있습니다');
     }
 
+    if (reviewedQuote && !options.fullRefundOverride) {
+      // Use the original fee tier after operator review, checking the current rights and charge.
+      const quoted = new Map(reviewedQuote.items.map(item => [item.ticketItemId, item]));
+      if (reviewedQuote.originalPaymentAmount !== context.payment.amount || activeTicketItems.length !== quoted.size
+        || activeTicketItems.some(item => {
+          const line = quoted.get(item.id);
+          return !line || line.ticketPrice !== item.price || (line.addonAmount ?? 0) !== (item.addonAmount ?? 0)
+            || line.serviceFee !== this.normalizeTicketItemServiceFee(item.serviceFee);
+        })) throw new ConflictException('최초 접수 견적과 현재 티켓이 달라 운영 대조가 필요합니다.');
+      return reviewedQuote;
+    }
     const items = activeTicketItems.map((ticketItem) => {
       const serviceFee = this.normalizeTicketItemServiceFee(ticketItem.serviceFee);
       if (options.fullRefundOverride) {
@@ -1831,13 +1871,15 @@ export class RefundService {
     actor: RefundRequestActor = { kind: 'user' },
     cancellationQuote?: FullReservationCancellationQuote,
     options: AdminRefundRequestOptions = {},
-  ): Promise<RefundRecord> {
+  ): Promise<RefundRecord & { reused?: true }> {
     const now = new Date();
     return this.db.transaction(async (tx) => {
     await tx.execute(sql`SELECT r.id FROM reservations r JOIN payments p ON p.reservation_id = r.id
       WHERE r.id = ${context.reservation.id} FOR UPDATE OF r, p`);
     const [existing] = await tx.select().from(refunds).where(eq(refunds.reservationId, context.reservation.id));
-    if (existing && !hasRestoredRefundRights(existing)) return existing;
+    const review = getVirtualAccountRefundReview(existing);
+    if (existing && (!hasRestoredRefundRights(existing) || (review && actor.kind !== 'admin'))) return { ...existing, reused: true };
+    this.assertReviewedPartialRefund(existing ?? null, options, Boolean(review));
     const [currentReservation] = await tx.select().from(reservations).where(eq(reservations.id, context.reservation.id));
     const currentItems = await tx.select().from(ticketItems).where(eq(ticketItems.reservationId, context.reservation.id)).for('update');
     if (!currentReservation || currentReservation.status !== 'CONFIRMED'
@@ -1846,7 +1888,7 @@ export class RefundService {
       throw new ConflictException('예매 상태가 변경되었습니다. 환불 내용을 다시 확인해주세요.');
     }
     const currentQuote = this.buildFullReservationCancellationQuote({ ...context,
-      reservation: currentReservation, ticketItems: currentItems }, options);
+      reservation: currentReservation, ticketItems: currentItems }, options, review?.quote);
     const quoteIds = (cancellationQuote?.items ?? []).map((item) => item.ticketItemId).sort().join(',');
     if (cancellationQuote && (quoteIds !== currentQuote.items.map((item) => item.ticketItemId).sort().join(',')
       || cancellationQuote.refundableAmount !== currentQuote.refundableAmount)) {
@@ -1935,7 +1977,7 @@ export class RefundService {
 
     const existingRefund = await this.findExistingRefund(context.reservation.id);
     if (existingRefund) {
-      return existingRefund;
+      return { ...existingRefund, reused: true };
     }
 
     throw new BadRequestException('환불 상태를 초기화하지 못했습니다');

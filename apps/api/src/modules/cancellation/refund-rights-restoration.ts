@@ -4,6 +4,8 @@ import type { CancellationQuote } from '@grabit/shared';
 import type { DrizzleDB } from '../../database/drizzle.provider.js';
 import { refunds, ticketItems, tickets } from '../../database/schema/index.js';
 import { readStoredPaymentCancelRequest } from '../payment/payment-cancel-policy.js';
+import { getVirtualAccountRefundReview } from './virtual-account-refund-review.js';
+import { hasRestoredRefundRights } from './refund-timeline.js';
 import { restoreCancellationPendingBenefitEntitlements } from '../../database/benefit-entitlement-restoration.js';
 type RefundRecord = typeof refunds.$inferSelect;
 
@@ -23,7 +25,7 @@ export async function restoreRejectedRefundRights(db: DrizzleDB, requested: Refu
     if (!current) throw new NotFoundException('환불 정보를 찾을 수 없습니다');
     const originalCommand = readStoredPaymentCancelRequest(requested.providerMetadata);
     const currentCommand = readStoredPaymentCancelRequest(current.providerMetadata);
-    if (current.status === 'completed' || originalCommand?.options.idempotencyKey !== currentCommand?.options.idempotencyKey) return current;
+    if (current.status === 'completed' || hasRestoredRefundRights(current) || originalCommand?.options.idempotencyKey !== currentCommand?.options.idempotencyKey) return current;
     const quote = metadataQuote(current.providerMetadata);
     const metadata = current.providerMetadata as Record<string, unknown>;
     if (order?.rows?.[0]?.['addon_ticket_item_id']) {
@@ -54,10 +56,12 @@ export async function restoreRejectedRefundRights(db: DrizzleDB, requested: Refu
     }
     // Benefit runs and configuration may have changed while the items were pending.
     await restoreCancellationPendingBenefitEntitlements(tx, selectedIds, now);
+    const restoredMetadata = { ...metadata, rightsRestoredAt: now.toISOString() };
+    const review = getVirtualAccountRefundReview({ ...current, status: 'failed', resultCode: failure.code, providerMetadata: restoredMetadata });
     const [failed] = await tx.update(refunds).set({ status: 'failed', failedAt: now,
       resultCode: failure.code, resultMessage: failure.message,
       failureReason: failure.message, customerServiceCtaVisible: true, updatedAt: now,
-      providerMetadata: { ...metadata, rightsRestoredAt: now.toISOString() },
+      providerMetadata: review ? { ...restoredMetadata, manualReviewRequired: true } : restoredMetadata,
     }).where(eq(refunds.id, current.id)).returning();
     return failed!;
   });

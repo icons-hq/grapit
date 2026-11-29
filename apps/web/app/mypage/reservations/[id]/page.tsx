@@ -48,7 +48,7 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
     try {
       const result = await cancelMutation.mutateAsync({ id, reason, expected });
       if (result.refundTimeline?.currentState === 'FAILED') throw new Error(cancellationCopy.unknown);
-      toast.success(cancellationCopy.requested);
+      toast.success(result.refundTimeline?.operatorReview ? cancellationCopy.reviewTitle : cancellationCopy.requested);
       await refetch();
     } catch (error) {
       toast.error(error instanceof ApiClientError && error.statusCode === 409
