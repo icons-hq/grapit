@@ -492,6 +492,25 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     expect(f.snapshot.cancels).toHaveLength(1);
   });
 
+  it('routes a frozen escrow refund to review once when the retry worker observes a partial-refund restriction', async () => {
+    const f = await purchase({ ticketCount: 1 });
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
+      .where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { useEscrow: true, isPartialCancelable: false });
+    const toss = provider(f.snapshot);
+    toss.queryPayment.mockResolvedValueOnce(structuredClone(f.snapshot)).mockRejectedValueOnce(new Error('provider unavailable'));
+    const service = new RefundService(db, toss as never, finalizer());
+    await service.requestRefund(f.reservation.id, f.userId, '취소 요청');
+    const pending = await refundOf(f.reservation.id);
+    expect(pending.status).toBe('sent_to_pg');
+    const worker = new RefundCancelRetryWorker(db, toss as never, finalizer());
+    await worker.handleJob({ refundId: pending.id, attempt: pending.retryCount + 1 });
+    const replay = await service.requestRefund(f.reservation.id, f.userId, '다시 요청');
+    expect(replay.refundTimeline?.operatorReview?.refundableAmount).toBe(50000);
+    expect(await worker.handleJob({ refundId: pending.id, attempt: pending.retryCount + 2 })).toEqual({ status: 'already_terminal' });
+    expect(toss.cancelPayment).not.toHaveBeenCalled();
+  });
+
   it('uses the earliest recorded virtual-account rejection for legacy buyers and verified operator retries', async () => {
     const f = await purchase({ price: 380000, ticketCount: 1 });
     await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })

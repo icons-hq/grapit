@@ -72,7 +72,8 @@ export function useReservationDetail(id: string) {
       const parentPending = data?.refundTimeline && !data.refundTimeline.operatorReview && ['REQUESTED', 'SENT_TO_PG', 'PROCESSING_AT_PG'].includes(data.refundTimeline.currentState);
       const addonPending = data?.addonRefundReceipts?.some(r => r.status && ['requested', 'sent_to_pg', 'processing_at_pg'].includes(r.status));
       if (parentPending || addonPending) return 10000;
-      return false;
+      // An operator can settle the request while the buyer keeps this page open.
+      return data?.refundTimeline?.operatorReview ? 60000 : false;
     },
     refetchIntervalInBackground: false,
   });
