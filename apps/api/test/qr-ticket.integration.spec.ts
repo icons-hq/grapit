@@ -250,6 +250,24 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
   });
 
   describe('reminder scheduling and sending (audit #107, #108)', () => {
+    it('sends the confirmation at first issuance and the durable worker does not send it twice', async () => {
+      const f = await fixture(2);
+      const emailService = { sendQrTicketReminderEmail: vi.fn().mockResolvedValue({ success: true, id: 'confirmation-receipt' }) };
+      const jobId = randomUUID();
+      const service = createService({ emailService, pgBoss: { isAvailable: true, send: vi.fn().mockResolvedValue(jobId) } });
+      const issued = await service.ensureIssuedTicketsForReservation(issueInput(f));
+      await vi.waitFor(async () => {
+        const [state] = await db.select().from(schema.qrReminderDeliveries).where(eq(schema.qrReminderDeliveries.reservationId, f.order.id));
+        expect(state?.providerMessageId).toBe('confirmation-receipt');
+      });
+      await (service as unknown as ReminderHandler).handleReminderEmailJob({ ticketId: issued[0]!.id, reservationId: f.order.id }, jobId);
+      expect(emailService.sendQrTicketReminderEmail).toHaveBeenCalledOnce();
+      const input = emailService.sendQrTicketReminderEmail.mock.calls[0]![1];
+      expect(input).toMatchObject({ charge: { currency: 'KRW', amount: 104000 }, reservationNumber: f.order.reservationNumber });
+      expect(input.ticketUrl).toContain('/mypage/reservations/' + f.order.id);
+      expect(input).not.toHaveProperty('tickets');
+    });
+
     it('records one reminder job and sends one email covering every seat even when jobs run concurrently', async () => {
       const f = await fixture(3);
       const sentJobIds: string[] = [];
@@ -293,14 +311,13 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       expect(emailService.sendQrTicketReminderEmail).toHaveBeenCalledTimes(1);
       const emailInput = emailService.sendQrTicketReminderEmail.mock.calls[0]?.[1];
       if (!emailInput) throw new Error('reminder email was not sent');
-      expect(emailInput.tickets.map((ticket) => ticket.seatLabel)).toEqual([
+      expect(emailInput.seatLabels).toEqual([
         '1층 · VIP A열 1번',
         '1층 · VIP A열 2번',
         '1층 · VIP A열 3번',
       ]);
-      const verifier = createService();
-      const verified = await Promise.all(emailInput.tickets.map((ticket) => verifier.verifyTicketToken(ticket.token)));
-      expect(verified.map((payloadEntry) => payloadEntry.ticketItemId)).toEqual(f.items.map((item) => item.id));
+      expect(emailInput).not.toHaveProperty('tickets');
+      expect(credentials.every(ticket => ticket.emailScheduledAt?.getTime() === ticket.issuedAt.getTime())).toBe(true);
       const afterSend = await db.select().from(schema.tickets).where(eq(schema.tickets.reservationId, f.order.id));
       expect(afterSend.every((ticket) => ticket.emailSentAt instanceof Date)).toBe(true);
     });
@@ -468,10 +485,10 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       const worker = createService({ emailService });
       await worker.recoverDueReminderEmails();
       await worker.recoverDueReminderEmails();
-      expect(emailService.sendQrTicketReminderEmail).toHaveBeenCalledOnce();
-      const input = emailService.sendQrTicketReminderEmail.mock.calls[0]?.[1] as { tickets: Array<{ token: string }> };
-      expect(input.tickets).toHaveLength(1);
-      expect(new JwtService().decode(input.tickets[0]!.token)).toMatchObject({ ticketItemId: f.items[1]!.id });
+      const sends = emailService.sendQrTicketReminderEmail.mock.calls.filter(([to]) => to === f.buyer.email);
+      expect(sends).toHaveLength(1);
+      const input = sends[0]?.[1] as { seatLabels: string[] };
+      expect(input.seatLabels).toEqual(['1층 · VIP A열 2번']);
       const credentials = await db.select().from(schema.tickets).where(eq(schema.tickets.reservationId, f.order.id));
       expect(credentials.find((row) => row.ticketItemId === f.items[0]!.id)?.emailSentAt).toBeNull();
       expect(credentials.find((row) => row.ticketItemId === f.items[1]!.id)?.emailSentAt).toBeInstanceOf(Date);
@@ -485,9 +502,9 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
 
       expect(result.ticketEmailDelivery.status).toBe('sent');
       const emailInput = emailService.sendQrTicketReminderEmail.mock.calls[0]?.[1] as {
-        tickets: Array<{ seatLabel: string }>;
+        seatLabels: string[];
       };
-      expect(emailInput.tickets).toHaveLength(4);
+      expect(emailInput.seatLabels).toHaveLength(4);
       const credentials = await db.select().from(schema.tickets).where(eq(schema.tickets.reservationId, f.order.id));
       expect(credentials.every((ticket) => ticket.emailSentAt instanceof Date)).toBe(true);
     });

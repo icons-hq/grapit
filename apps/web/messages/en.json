@@ -899,21 +899,21 @@
       }
     },
     "email": {
-      "title": "Ticket email",
-      "resend": "Resend ticket email",
-      "send": "Send ticket email",
-      "sentSuccess": "Ticket email sent.",
+      "title": "Booking confirmation email",
+      "resend": "Resend confirmation",
+      "send": "Send confirmation email",
+      "sentSuccess": "Booking confirmation email sent.",
       "codeSent": "Verification code sent to your email.",
-      "verifiedSent": "Verification complete. Ticket email sent.",
+      "verifiedSent": "Email verified and booking confirmation sent.",
       "lastSent": "Last sent {date}",
       "scheduled": "Scheduled {date}",
-      "qrNotice": "The QR ticket email will be sent again 24 hours before the event.",
-      "verificationRequiredTitle": "Ticket email verification required",
-      "verificationRequiredBody": "Verify an email address you can receive to get your ticket by email.",
+      "qrNotice": "We send your booking link to your verified email address.",
+      "verificationRequiredTitle": "Verify your email",
+      "verificationRequiredBody": "Verify an email address to receive your booking confirmation.",
       "emailLabel": "Email",
       "requestCode": "Get code",
       "codeLabel": "Verification code",
-      "verifyAndSend": "Verify and get ticket"
+      "verifyAndSend": "Verify and send confirmation"
     }
   },
   "mypage": {

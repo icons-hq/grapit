@@ -86,10 +86,10 @@ describe('TicketEmailDeliveryPanel', () => {
       { wrapper: createWrapper() },
     );
 
-    expect(screen.getByText('티켓 이메일')).toBeInTheDocument();
+    expect(screen.getByText('예매 확인 이메일')).toBeInTheDocument();
     expect(screen.getByText('customer@grabit.test')).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: '티켓 이메일 보내기' }),
+      screen.getByRole('button', { name: '확인 이메일 보내기' }),
     ).toBeInTheDocument();
   });
 
@@ -159,7 +159,7 @@ describe('TicketEmailDeliveryPanel', () => {
     });
 
     await user.type(screen.getByLabelText('인증번호'), '123456');
-    await user.click(screen.getByRole('button', { name: '인증하고 티켓 받기' }));
+    await user.click(screen.getByRole('button', { name: '인증하고 확인 메일 받기' }));
 
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledWith(
@@ -173,7 +173,7 @@ describe('TicketEmailDeliveryPanel', () => {
     expect(useAuthStore.getState().user?.email).toBe('real.customer@example.com');
     expect(screen.getByText('real.customer@example.com')).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: '티켓 이메일 다시 보내기' }),
+      screen.getByRole('button', { name: '확인 이메일 다시 보내기' }),
     ).toBeInTheDocument();
   });
 });

@@ -361,7 +361,7 @@ describe('QrTicketService', () => {
     expect(issue.insertValues).not.toHaveBeenCalled();
   });
 
-  it('returns the first seat QR ticket through the single-ticket wrapper and schedules one D-1 email resend', async () => {
+  it('returns the first seat QR ticket through the single-ticket wrapper and preserves an existing ticket email schedule', async () => {
     const seatIdentity = createSeatIdentity();
     const ticketRecord = createTicketRecord();
     const contextRows = [
@@ -732,9 +732,7 @@ describe('QrTicketService', () => {
         reservationNumber: 'GRP-24001',
         performanceTitle: 'Girl Rules Fanmeet',
         ticketUrl: 'https://heygrabit.com/mypage/reservations/reservation-1',
-        tickets: [
-          { seatLabel: '1층 · VIP A열 1번', token: expect.any(String) },
-        ],
+        seatLabels: ['1층 · VIP A열 1번'],
       }),
     );
     expect(mockDb.update).toHaveBeenCalled();
@@ -797,8 +795,7 @@ describe('QrTicketService', () => {
     expect(emailService.sendQrTicketReminderEmail).not.toHaveBeenCalled();
   });
 
-  it('emails every active seat of a multi-seat reservation with its own seat label and token', async () => {
-    // Audit #108: a 4-seat reservation used to email one arbitrary seat's token.
+  it('lists every active seat of a multi-seat reservation in the confirmation email', async () => {
     const seats = ['1', '2', '3', '4'].map((number) => createSeatIdentity({
       seatId: `A-${number}`,
       seatKey: `1F:A-${number}`,
@@ -844,17 +841,15 @@ describe('QrTicketService', () => {
 
     expect(emailService.sendQrTicketReminderEmail).toHaveBeenCalledTimes(1);
     const emailInput = emailService.sendQrTicketReminderEmail.mock.calls[0]?.[1] as {
-      tickets: Array<{ seatLabel: string; token: string }>;
+      seatLabels: string[];
     };
-    expect(emailInput.tickets.map((ticket) => ticket.seatLabel)).toEqual([
+    expect(emailInput.seatLabels).toEqual([
       '1층 · VIP A열 1번',
       '1층 · VIP A열 2번',
       '1층 · VIP A열 3번',
       '1층 · VIP A열 4번',
     ]);
-    expect(emailInput.tickets.map((ticket) =>
-      (jwtService.decode(ticket.token) as Record<string, unknown>)['ticketItemId'],
-    )).toEqual(['ticket-item-a1', 'ticket-item-a2', 'ticket-item-a3', 'ticket-item-a4']);
+    expect(emailInput).not.toHaveProperty('tickets');
     expect(mockDb.update).toHaveBeenCalledTimes(1);
     expect(updateWhere).toHaveBeenCalledTimes(1);
   });
@@ -1504,7 +1499,7 @@ describe('QrTicketService', () => {
       await h.run();
       expect(h.store.complete).toHaveBeenCalledWith(h.claim, ['ticket-a1', 'ticket-a2'], 'provider-email-1');
       expect(h.email.sendQrTicketReminderEmail).toHaveBeenCalledWith('buyer@example.com', expect.objectContaining({
-        tickets: [expect.objectContaining({ seatLabel: '1층 · VIP A열 1번' }), expect.objectContaining({ seatLabel: '1층 · VIP A열 2번' })],
+        seatLabels: ['1층 · VIP A열 1번', '1층 · VIP A열 2번'],
       }), { idempotencyKey: 'qr-reminder/reservation-1', payloadHash: 'a'.repeat(64) });
     });
     it('leaves another worker with a live lease in control', async () => {

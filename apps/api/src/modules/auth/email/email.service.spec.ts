@@ -50,7 +50,7 @@ describe('EmailService', () => {
     const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
     send.mockResolvedValue({ data: { id: 'same-provider-receipt' }, error: null });
     const input = { reservationNumber: 'TEST-1', performanceTitle: 'TEST ONLY', showDateTime: '2099-01-01T00:00:00Z',
-      venue: 'Test', tickets: [{ seatLabel: 'A-1', token: 'synthetic-token' }], ticketUrl: 'https://example.test/ticket' };
+      venue: 'Test', seatLabels: ['A-1'], ticketUrl: 'https://example.test/ticket' };
     const config = makeConfig({ RESEND_API_KEY: 're_test_key', RESEND_FROM_EMAIL: 'no-reply@heygrabit.com', NODE_ENV: 'test' });
     const service = new EmailService(config);
     const options = { idempotencyKey: 'qr-reminder/test-1', payloadHash: service.qrTicketReminderPayloadHash('delivered@example.test', input) };
@@ -62,28 +62,31 @@ describe('EmailService', () => {
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
     expect(first.signal).toBeInstanceOf(AbortSignal);
     expect(send.mock.calls[0]?.[0]).toEqual(send.mock.calls[1]?.[0]);
-    const changed = await service.sendQrTicketReminderEmail('delivered@example.test', { ...input, tickets: [] }, options);
+    const changed = await service.sendQrTicketReminderEmail('delivered@example.test', { ...input, seatLabels: [] }, options);
     expect(changed).toEqual({ success: false, error: 'QR_REMINDER_PAYLOAD_CHANGED' });
     expect(send).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    ['ko', 'QR 티켓 안내', '마이페이지에서 좌석별 QR 확인'],
-    ['en', 'Your QR tickets', 'Open My tickets'],
-    ['th', 'บัตร QR ของคุณ', 'เปิดบัตรของฉัน'],
-    ['zh-CN', '您的二维码门票', '打开“我的票夹”'],
-  ])('renders the %s subject, instructions and both seat credentials', async (locale, title, linkText) => {
+    ['ko', '예매 확인', '내 예매 및 QR 티켓 보기'],
+    ['en', 'Booking confirmation', 'View my booking'],
+    ['th', 'ยืนยันการจอง', 'ดูการจอง'],
+    ['zh-CN', '预订确认', '查看我的订单'],
+  ])('renders the %s subject, booking details and one ticket-page link without admission credentials', async (locale, title, linkText) => {
     const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
     send.mockResolvedValue({ data: { id: 'localized-message' }, error: null });
     const service = new EmailService(makeConfig({ RESEND_API_KEY: 'test', RESEND_FROM_EMAIL: 'noreply@example.test', NODE_ENV: 'test' }));
     await service.sendQrTicketReminderEmail('guest@example.test', {
       locale, reservationNumber: 'R-1', performanceTitle: '<Show>', venue: 'Hall',
       showDateTime: '2027-02-13T06:00:00Z', ticketUrl: 'https://example.test/my-ticket',
-      tickets: [{ seatLabel: 'A-1', token: 'qr-one' }, { seatLabel: 'A-2', token: 'qr-two' }],
+      seatLabels: ['A-1', 'A-2'], charge: { currency: 'USD', amount: 259.76 },
     });
     const [mail] = send.mock.calls[0] as [{ subject: string; html: string }];
     expect(mail.subject).toBe(`[Grabit] ${title} - <Show>`);
-    for (const value of [linkText, '&lt;Show&gt;', '2027', 'A-1', 'qr-one', 'A-2', 'qr-two']) expect(mail.html).toContain(value);
+    for (const value of [linkText, '&lt;Show&gt;', '2027', 'A-1', 'A-2', '259.76']) expect(mail.html).toContain(value);
+    expect(mail.html.match(/href="[^"]+"/g)).toEqual(['href="https://example.test/my-ticket"']);
+    expect(mail.html).not.toMatch(/<img|<pre|data:image|eyJ[A-Za-z0-9_-]+\./i);
+    expect(mail).not.toHaveProperty('attachments');
     if (locale !== 'ko') {
       expect(mail.html).not.toMatch(/[가-힣]/);
       expect(mail.html).toContain('KST');
@@ -135,7 +138,7 @@ describe('EmailService', () => {
     expect(sentryMod.__captureExceptionMock).not.toHaveBeenCalled();
   });
 
-  it('PROD mode: sendQrTicketReminderEmail renders every seat with its own label and token (audit #108)', async () => {
+  it('PROD mode: sendQrTicketReminderEmail renders booking details and an authenticated reservation link', async () => {
     const config = makeConfig({
       RESEND_API_KEY: 're_test_key',
       RESEND_FROM_EMAIL: 'no-reply@heygrabit.com',
@@ -151,26 +154,14 @@ describe('EmailService', () => {
       showDateTime: '2026-07-18T11:00:00.000Z',
       venue: 'Donghae Arts Center',
       ticketUrl: 'https://heygrabit.com/mypage/reservations/reservation-1',
-      tickets: [
-        { seatLabel: '1층 · VIP A열 1번', token: 'token-seat-1' },
-        { seatLabel: '1층 · VIP A열 2번', token: 'token-seat-2' },
-        { seatLabel: '1층 · VIP A열 3번', token: 'token-<seat>-3' },
-        { seatLabel: '1층 · VIP A열 4번', token: 'token-seat-4' },
-      ],
+      seatLabels: ['1층 · VIP A열 1번', '1층 · VIP A열 2번', '1층 · VIP A열 3번', '1층 · VIP A열 4번'],
     });
 
     expect(result).toEqual({ success: true, id: 'mock-id' });
     const callArg = mod.__sendMock.mock.calls[0]?.[0] as { html: string };
-    expect(callArg.html).toContain('좌석별 QR 토큰 (4매)');
-    for (const number of ['1', '2', '3', '4']) {
-      expect(callArg.html).toContain(`1층 · VIP A열 ${number}번`);
-    }
-    expect(callArg.html).toContain('token-seat-1');
-    expect(callArg.html).toContain('token-seat-4');
-    expect(callArg.html).toContain('token-&lt;seat&gt;-3');
-    expect(callArg.html).not.toContain('<Fanmeet>');
-    expect(callArg.html.indexOf('A열 1번')).toBeLessThan(callArg.html.indexOf('token-seat-1'));
-    expect(callArg.html.indexOf('token-seat-1')).toBeLessThan(callArg.html.indexOf('A열 2번'));
+    expect(callArg.html).toContain('https://heygrabit.com/mypage/reservations/reservation-1');
+    for (const number of ['1', '2', '3', '4']) expect(callArg.html).toContain(`1층 · VIP A열 ${number}번`);
+    expect(callArg.html).not.toMatch(/<Fanmeet>|<img|<pre|token-seat/);
   });
 
   it('PROD mode: sendEmailVerificationEmail uses localized verification copy and react template', async () => {

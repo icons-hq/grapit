@@ -15,20 +15,14 @@ export interface SendEmailResult {
   error?: string;
 }
 
-export interface QrTicketEmailSeat {
-  /** Seat Identity shown to the buyer and field staff, e.g. "1층 · VIP A열 1번". */
-  seatLabel: string;
-  /** Seat-level QR credential token for that Ticket Item. */
-  token: string;
-}
-
 export interface SendQrTicketReminderEmailInput {
   reservationNumber: string;
   performanceTitle: string;
   showDateTime: string;
   venue: string;
   /** Every active seat of the reservation, in seat order. */
-  tickets: QrTicketEmailSeat[];
+  seatLabels: string[];
+  charge?: { currency: string; amount: number };
   ticketUrl: string;
   locale?: string;
 }
@@ -309,13 +303,9 @@ function buildQrTicketReminderRequest(from: string, to: string, input: SendQrTic
     `<p style="margin:0 0 4px">${copy.reservation}: <strong>${escapeHtml(input.reservationNumber)}</strong></p>`,
     `<p style="margin:0 0 4px">${copy.date}: ${escapeHtml(showDateTime)}</p>`,
     `<p style="margin:0 0 16px">${copy.venue}: ${escapeHtml(input.venue)}</p>`,
-    `<p style="margin:0 0 8px">${copy.link}</p>`,
-    `<p style="margin:0 0 16px"><a href="${escapeHtml(input.ticketUrl)}">${escapeHtml(input.ticketUrl)}</a></p>`,
-    `<p style="margin:0 0 8px">${copy.codes(input.tickets.length)}</p>`,
-    ...input.tickets.map((ticket) => [
-      `<p style="margin:12px 0 4px"><strong>${escapeHtml(ticket.seatLabel)}</strong></p>`,
-      `<pre style="white-space:pre-wrap;word-break:break-all;background:#F3F4F6;padding:12px;border-radius:8px;margin:0">${escapeHtml(ticket.token)}</pre>`,
-    ].join('')),
+    input.charge ? `<p>${copy.paid}: ${new Intl.NumberFormat(locale, { style: 'currency', currency: input.charge.currency }).format(input.charge.amount)}</p>` : '',
+    `<p>${copy.seats}: ${input.seatLabels.map(escapeHtml).join(', ')}</p>`,
+    `<p><a href="${escapeHtml(input.ticketUrl)}">${copy.link}</a></p>`,
     '</div>',
   ].join('');
 

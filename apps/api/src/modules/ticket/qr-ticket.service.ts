@@ -38,8 +38,6 @@ import {
   type PgBossContract,
 } from '../jobs/pgboss.provider.js';
 
-const DAY_IN_MS = 24 * 60 * 60 * 1000;
-
 type TicketRecord = {
   id: string;
   reservationId: string;
@@ -102,6 +100,10 @@ type TicketEmailContextRow = {
   reservation: {
     id: string;
     reservationNumber: string;
+    amount: number;
+    currency: string;
+    chargeCurrency: string | null;
+    chargeMinor: number | null;
   };
   user: {
     email: string;
@@ -314,6 +316,7 @@ export class QrTicketService implements OnModuleInit {
     const issueContext = await this.getReservationIssueContextWithTicketItems(input);
     let ticketItemsInOrder = issueContext.ticketItems;
     let activeTickets = issueContext.activeTickets;
+    let sendAfterIssue = false;
     const issuedTicketItemIds = new Set(activeTickets.map((ticket) => ticket.ticketItemId));
 
     // Fast path stays lock-free. Only a missing credential takes the reservation
@@ -322,6 +325,7 @@ export class QrTicketService implements OnModuleInit {
       const issued = await this.issueMissingTicketsUnderReservationLock(input);
       ticketItemsInOrder = issued.ticketItems;
       activeTickets = issued.activeTickets;
+      sendAfterIssue = issued.firstIssue;
     }
 
     const activeTicketByItemId = new Map(
@@ -338,6 +342,12 @@ export class QrTicketService implements OnModuleInit {
     const scheduledTickets = await this.ensureSingleReminderSchedule(
       orderedTickets as TicketWithSeatRecord[],
     );
+    // The durable job is the fallback if the API instance stops before the immediate attempt finishes.
+    if (sendAfterIssue && this.pgBoss?.isAvailable) {
+      void this.deliverReservationReminder(input.reservationId).catch(() => {
+        this.logger.warn('Immediate booking email deferred to the delivery worker');
+      });
+    }
     return Promise.all(scheduledTickets.map((ticket) => this.toQrTicket(ticket)));
   }
 
@@ -352,6 +362,7 @@ export class QrTicketService implements OnModuleInit {
     reservationId: string;
     paymentId: string;
   }): Promise<{
+    firstIssue: boolean;
     ticketItems: TicketItemIssueRecord[];
     activeTickets: TicketWithSeatRecord[];
   }> {
@@ -367,13 +378,13 @@ export class QrTicketService implements OnModuleInit {
         FOR SHARE OF r
       `);
       if (locked.rows.length === 0) {
-        return { ticketItems: [], activeTickets: [] };
+        return { firstIssue: false, ticketItems: [], activeTickets: [] };
       }
 
       const rows = await this.selectIssueContextRows(tx, input);
       const [first] = rows;
       if (!first) {
-        return { ticketItems: [], activeTickets: [] };
+        return { firstIssue: false, ticketItems: [], activeTickets: [] };
       }
 
       const ticketItemsInOrder = rows.map((row) => row.ticketItem);
@@ -386,11 +397,11 @@ export class QrTicketService implements OnModuleInit {
       );
 
       if (missingTicketItems.length === 0) {
-        return { ticketItems: ticketItemsInOrder, activeTickets: existingTickets };
+        return { firstIssue: false, ticketItems: ticketItemsInOrder, activeTickets: existingTickets };
       }
 
       const issuedAt = new Date();
-      const emailScheduledAt = this.calculateEmailScheduledAt(first.showtimeAt, issuedAt);
+      const emailScheduledAt = existingTickets[0]?.emailScheduledAt ?? issuedAt;
       const secretVersion = this.getCurrentSecretVersion();
       // Concurrent readers share the lock; idx_tickets_ticket_item_active makes the
       // loser a no-op instead of aborting the transaction.
@@ -428,6 +439,7 @@ export class QrTicketService implements OnModuleInit {
 
       return {
         ticketItems: ticketItemsInOrder,
+        firstIssue: existingTickets.length === 0 && inserted.length > 0,
         activeTickets: [...existingTickets, ...insertedTickets, ...concurrentTickets],
       };
     });
@@ -1010,8 +1022,7 @@ export class QrTicketService implements OnModuleInit {
       this.logger.log(`QR reminder claimed. reservationId=${reservationId}, attempt=${claim.attempts}`);
       let input = await this.buildTicketEmailInput(context);
       let payloadHash = this.emailService.qrTicketReminderPayloadHash(context.user.email, input);
-      // A retry already accepted by Resend must reuse the exact pre-localization
-      // payload. Compare the frozen hash before selecting that representation.
+      // Recover a previously frozen Korean confirmation after a locale change only if the entire payload matches.
       if (claim.payloadHash && claim.payloadHash !== payloadHash && input.locale !== 'ko') {
         const legacyInput = await this.buildTicketEmailInput(context, 'ko');
         const legacyHash = this.emailService.qrTicketReminderPayloadHash(context.user.email, legacyInput);
@@ -1104,6 +1115,10 @@ export class QrTicketService implements OnModuleInit {
         reservation: {
           id: reservations.id,
           reservationNumber: reservations.reservationNumber,
+          amount: payments.amount,
+          currency: payments.currency,
+          chargeCurrency: payments.providerChargeCurrency,
+          chargeMinor: payments.providerChargeAmountMinor,
         },
         user: {
           email: users.email,
@@ -1175,12 +1190,11 @@ export class QrTicketService implements OnModuleInit {
   private async buildTicketEmailInput(context: TicketEmailContext, retryLocale?: 'ko') {
     const preferred = context.user.preferredLocale;
     const locale = retryLocale ?? (preferred && isSupportedLocale(preferred) ? preferred : 'ko');
-    const seatTickets = await Promise.all(
-      context.tickets.map(async (ticket) => ({
-        seatLabel: this.buildSeatLabels(ticket.seatIdentity, locale).join(', '),
-        token: await this.buildTicketToken(ticket),
-      })),
-    );
+    const seatLabels = context.tickets.map(ticket => this.buildSeatLabels(ticket.seatIdentity, locale).join(', '));
+    const { amount, currency, chargeCurrency, chargeMinor } = context.reservation;
+    const charge = chargeMinor != null && (chargeCurrency === 'USD' || chargeCurrency === 'KRW')
+      ? { currency: chargeCurrency, amount: chargeMinor / (chargeCurrency === 'USD' ? 100 : 1) }
+      : (chargeCurrency ?? currency) === 'KRW' ? { currency: 'KRW', amount } : undefined;
     const frontendUrl = getPrimaryFrontendUrl(this.configService.get<string>('FRONTEND_URL'));
     const ticketUrl = `${frontendUrl}${locale === 'ko' ? '' : `/${locale}`}/mypage/reservations/${context.reservation.id}`;
     const translations = locale === 'ko' ? undefined
@@ -1190,7 +1204,8 @@ export class QrTicketService implements OnModuleInit {
       performanceTitle: translations?.get(context.performance.id)?.title ?? context.performance.title,
       showDateTime: context.showtime.dateTime.toISOString(),
       venue: catalogText(context.venue?.name ?? '', locale),
-      tickets: seatTickets,
+      seatLabels,
+      charge,
       ticketUrl,
       locale,
     };
@@ -1206,7 +1221,7 @@ export class QrTicketService implements OnModuleInit {
     return result.id;
   }
 
-  /** Buyer-side signing (QR display and ticket email). */
+  /** Sign the QR credential for the authenticated ticket view. */
   private async buildTicketToken(ticketRecord: TicketWithSeatRecord): Promise<string> {
     return this.jwtService.signAsync(
       {
@@ -1273,11 +1288,6 @@ export class QrTicketService implements OnModuleInit {
     }
 
     return this.mapCredentialStatus(ticketRecord);
-  }
-
-  private calculateEmailScheduledAt(showtimeAt: Date, issuedAt: Date): Date {
-    const scheduledAt = new Date(showtimeAt.getTime() - DAY_IN_MS);
-    return scheduledAt.getTime() <= issuedAt.getTime() ? issuedAt : scheduledAt;
   }
 
   private getCurrentSecretVersion(): string {
