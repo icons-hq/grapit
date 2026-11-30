@@ -431,10 +431,11 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
   });
 
   it.each([
-    { daysToShow: 20, refundKrw: 380000, refundUsd: 258.40 },
-    { daysToShow: 2, refundKrw: 266000, refundUsd: 180.88 },
-  ])('accepts a one-ticket policy refund at D-$daysToShow and sends its frozen USD amount once eligible', async ({
-    daysToShow, refundKrw, refundUsd,
+    { daysToShow: 20, refundKrw: 380000, refundUsd: 258.40, deferred: false },
+    { daysToShow: 20, refundKrw: 380000, refundUsd: 258.40, deferred: true },
+    { daysToShow: 2, refundKrw: 266000, refundUsd: 180.88, deferred: true },
+  ])('sends the quoted overseas-card USD refund at D-$daysToShow with a false Toss flag (previously deferred=$deferred)', async ({
+    daysToShow, refundKrw, refundUsd, deferred,
   }) => {
     const f = await fixture();
     const [item] = await ticket(f);
@@ -452,7 +453,7 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
     }).where(eq(payments.id, item!.paymentId)).returning();
     await qr.ensureIssuedTicketsForReservation({ reservationId, paymentId: payment!.id });
     const snapshot = { paymentKey: payment!.paymentKey, orderId: payment!.tossOrderId, status: 'DONE', currency: 'USD',
-      totalAmount: 259.76, balanceAmount: 259.76, isPartialCancelable: false, card: { acquireStatus: 'REQUESTED' } };
+      totalAmount: 259.76, balanceAmount: 259.76, isPartialCancelable: deferred ? undefined : false, card: { acquireStatus: 'REQUESTED' } };
     const cancel = vi.fn().mockImplementation(async (_key, reason, options) => ({
       ...snapshot, status: 'PARTIAL_CANCELED', balanceAmount: Number((259.76 - options.cancelAmount).toFixed(2)),
       cancels: [{ cancelAmount: options.cancelAmount, cancelReason: reason, cancelStatus: 'DONE',
@@ -467,6 +468,15 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
       refundableAmount: refundKrw, providerRefund: { amountDecimal: refundUsd.toFixed(2) } });
     expect(await service.getAdminRefundPreview(reservationId)).toMatchObject({ canRequestRefund: true, refundableAmount: refundKrw });
     const result = await service.requestRefund(reservationId, f.userId, 'Cancel booking', { expectedRefundableAmount: refundKrw });
+    if (!deferred) {
+      expect(result.refundTimeline?.currentState).toBe('COMPLETED');
+      expect((await service.requestRefund(reservationId, f.userId, 'Duplicate')).idempotent).toBe(true);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledWith(payment!.paymentKey, expect.any(String), expect.objectContaining({
+        cancelAmount: refundUsd, currency: 'USD', secretKeyScope: 'overseas-card',
+      }));
+      return;
+    }
     expect(result).toMatchObject({ retryEnqueued: true, refundTimeline: { currentState: 'REQUESTED', sentToPgAt: null } });
     expect((await service.requestRefund(reservationId, f.userId, 'Duplicate')).idempotent).toBe(true);
     expect(await db.select({ status: tickets.status }).from(tickets).where(eq(tickets.reservationId, reservationId)))
@@ -494,7 +504,7 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
 
     // Processing after the cancellation deadline must honor the amount the buyer accepted.
     await db.update(reservations).set({ cancelDeadline: new Date(Date.now() - day) }).where(eq(reservations.id, reservationId));
-    snapshot.isPartialCancelable = true;
+    snapshot.isPartialCancelable = false;
     const nextJob = send.mock.calls.at(-1)![1];
     const outcome = await worker.handleJob(nextJob);
     const [ledger] = await db.select({ status: schema.refunds.status, message: schema.refunds.resultMessage })

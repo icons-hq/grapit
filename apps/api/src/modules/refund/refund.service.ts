@@ -49,6 +49,7 @@ import { PaymentCancellationFinalizerService } from '../cancellation/payment-can
 import {
   buildFullReservationPaymentCancelRequest,
   canBuildFullReservationPaymentCancelRequest,
+  canSubmitPolicyPartialRefund,
   readStoredPaymentCancelRequest,
   readStoredPaymentCancelReceipt,
   withCompletedRefunds,
@@ -823,7 +824,7 @@ export class RefundService {
             return this.buildRequestResponse(context, restored, { idempotent: false, retryEnqueued: false });
           }
           throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '결제사 환불 잔액을 대조해야 합니다');
-        } else if (command.options.cancelAmount !== undefined && current.isPartialCancelable !== true) {
+        } else if (command.options.cancelAmount !== undefined && !canSubmitPolicyPartialRefund(current, command, amountSnapshot)) {
           const escrowDenied = command.options.sealedRefundAccount && current.useEscrow === true
             && current.isPartialCancelable === false && !hasProviderCancelForCommand(current, command);
           if (expectedIdempotencyKey && !escrowDenied) {
