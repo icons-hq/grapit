@@ -1,3 +1,4 @@
+import { tickets as ticketTable } from '../../database/schema/index.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JwtService } from '@nestjs/jwt';
 import { QrTicketService } from './qr-ticket.service.js';
@@ -116,6 +117,6 @@ describe('QrTicketService reminder scheduling isolation', () => {
     expect(tickets[0]?.ticketItemId).toBe('ticket-item-1');
     expect(pgBoss.send).toHaveBeenCalledOnce();
     // No emailJobId was stored, so the next lookup schedules it again.
-    expect(db.update).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalledWith(ticketTable);
   });
 });

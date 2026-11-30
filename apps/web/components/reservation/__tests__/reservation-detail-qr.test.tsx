@@ -20,7 +20,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/components/reservation/ticket-email-delivery-panel', () => ({
   TicketEmailDeliveryPanel: () => (
-    <div>QR 티켓 안내 메일은 공연 24시간 전에 다시 발송됩니다.</div>
+    <div>인증된 이메일로 예매 상세 링크를 보내드립니다.</div>
   ),
 }));
 

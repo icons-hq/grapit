@@ -7,28 +7,25 @@ interface QrEmailCopy {
   date: string;
   venue: string;
   link: string;
-  codes: (count: number) => string;
+  seats: string;
+  paid: string;
 }
 
 export const qrEmailCopy: Record<SupportedLocale, QrEmailCopy> = {
   ko: {
-    title: 'QR 티켓 안내', introduction: title => `<strong>${title}</strong> 공연의 QR 티켓을 다시 보내드립니다.`,
-    reservation: '예매번호', date: '공연일시', venue: '장소', link: '마이페이지에서 좌석별 QR 확인:',
-    codes: count => `좌석별 QR 토큰 (${count}매)`,
+    title: '예매 확인', introduction: title => `<strong>${title}</strong> 예매가 확정되었습니다.`,
+    reservation: '예매번호', date: '공연일시', venue: '장소', seats: '좌석', paid: '결제금액', link: '내 예매 및 QR 티켓 보기',
   },
   en: {
-    title: 'Your QR tickets', introduction: title => `Here are your QR tickets for <strong>${title}</strong>.`,
-    reservation: 'Booking number', date: 'Show time', venue: 'Venue', link: 'Open My tickets to view the QR code for each seat:',
-    codes: count => `QR codes by seat (${count})`,
+    title: 'Booking confirmation', introduction: title => `Your booking for <strong>${title}</strong> is confirmed.`,
+    reservation: 'Booking number', date: 'Show time', venue: 'Venue', seats: 'Seats', paid: 'Amount paid', link: 'View my booking and QR tickets',
   },
   th: {
-    title: 'บัตร QR ของคุณ', introduction: title => `นี่คือบัตร QR ของคุณสำหรับ <strong>${title}</strong>`,
-    reservation: 'หมายเลขการจอง', date: 'วันและเวลาแสดง', venue: 'สถานที่', link: 'เปิดบัตรของฉันเพื่อดู QR ของแต่ละที่นั่ง',
-    codes: count => `รหัส QR แยกตามที่นั่ง (${count} ใบ)`,
+    title: 'ยืนยันการจอง', introduction: title => `ยืนยันการจอง <strong>${title}</strong> ของคุณแล้ว`,
+    reservation: 'หมายเลขการจอง', date: 'วันและเวลาแสดง', venue: 'สถานที่', seats: 'ที่นั่ง', paid: 'ยอดชำระ', link: 'ดูการจองและบัตร QR ของฉัน',
   },
   'zh-CN': {
-    title: '您的二维码门票', introduction: title => `这是您预订的 <strong>${title}</strong> 的二维码门票。`,
-    reservation: '订单号', date: '演出时间', venue: '场馆', link: '打开“我的票夹”查看每个座位的二维码：',
-    codes: count => `各座位二维码（共 ${count} 张）`,
+    title: '预订确认', introduction: title => `您已成功预订 <strong>${title}</strong>。`,
+    reservation: '订单号', date: '演出时间', venue: '场馆', seats: '座位', paid: '实付金额', link: '查看我的订单和二维码门票',
   },
 };

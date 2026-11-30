@@ -1,6 +1,6 @@
 # QR 티켓 서명 secret 교체
 
-좌석별 QR credential은 발급 시점의 `tickets.secret_version`으로 서명된다. 구매자 QR 조회와 티켓 메일은 저장된 version의 secret으로 토큰을 다시 서명한다. 현장 검표는 토큰의 version으로 검증한다. 따라서 `active`·`used` 티켓이 참조하는 version의 secret은 모든 API·worker 인스턴스의 keyring에 있어야 한다.
+좌석별 QR credential은 발급 시점의 `tickets.secret_version`으로 서명된다. 구매자 QR 조회는 저장된 version의 secret으로 토큰을 다시 서명한다. 현장 검표는 토큰의 version으로 검증한다. 따라서 `active`·`used` 티켓이 참조하는 version의 secret은 모든 API·worker 인스턴스의 keyring에 있어야 한다.
 
 ## 구성
 
@@ -17,7 +17,7 @@ API(`deploy.yml`)와 background worker(`scripts/managed-demo/deploy-background-w
 ## 누락 시 증상
 
 - 구매자 예매 상세(`GET /reservations/:id`): HTTP 200으로 열리지만 그 예매의 좌석 QR이 모두 표시되지 않는다(혼합 version 예매 포함: version 하나만 빠져도 그 예매의 QR 발급·재서명 전체가 실패한다). 예매 상세는 QR 발급·재서명 실패를 숨기고 다음 조회에서 다시 시도하기 때문이다. 로그에는 warn `QR self-heal issuance failed during reservation read`와 `CRITICAL: QR secret version ... is missing from QR_TICKET_SECRET_KEYRING_JSON`이 남는다. 세션 만료(401)로 보이지 않는다.
-- 티켓 메일 재발송(`POST /tickets/reservations/:id/email`)과 QR 조회 API(`GET /tickets/reservations/:id`): HTTP 500 `QR 티켓을 일시적으로 표시할 수 없습니다`와 같은 CRITICAL 로그. 예약 reminder 메일 job은 발송 claim을 되돌리고 실패해 pg-boss가 재시도한다.
+- QR 조회 API(`GET /tickets/reservations/:id`)는 HTTP 500과 CRITICAL 로그를 남긴다. 예매 확인 메일은 링크로 안내하므로 서명 키가 필요하지 않다.
 - 현장 검표: 해당 version 토큰이 `tampered`(검증할 수 없는 QR)로 거절. 로그 `QR token presented with a secret version missing from the keyring`.
 - 기동 시: `CRITICAL: QR_TICKET_SECRET_KEYRING_JSON is missing secret versions still used by issued tickets: ...` 로그와 Sentry(`check=secret-keyring-coverage`, level fatal).
 - 어긋난 secret·version 쌍으로 기동: `CRITICAL: QR_TICKET_SECRET_KEYRING_JSON entry for the current QR secret version "..." differs from QR_TICKET_SECRET` 로그와 Sentry(`check=secret-keyring-conflict`, level fatal). keyring JSON에 현재 version이 들어 있어야 감지된다. secret 값은 로그에 남지 않는다.
@@ -68,7 +68,7 @@ API(`deploy.yml`)와 background worker(`scripts/managed-demo/deploy-background-w
 
 ## 되돌리기
 
-- CRITICAL 로그, 좌석 QR이 빠진 예매 상세, 티켓 메일 500이 보이면 빠진 version을 keyring에 추가하고 재배포한다. 이전 revision으로 즉시 돌릴 수도 있다.
+- CRITICAL 로그, 좌석 QR이 빠진 예매 상세, QR 조회 500이 보이면 빠진 version을 keyring에 추가하고 재배포한다. 이전 revision으로 즉시 돌릴 수도 있다.
 - `differs from QR_TICKET_SECRET`가 보이면 3번 (c)를 일치하는 번호 쌍으로 다시 실행하거나, (a)의 고정 번호로 되돌린다.
 - 티켓의 `secret_version`을 일괄 수정하거나 이전 version을 지워 증상을 숨기지 않는다.
 
