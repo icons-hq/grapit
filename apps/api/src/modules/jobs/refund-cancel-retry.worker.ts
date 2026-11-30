@@ -42,6 +42,7 @@ import { PaymentCancellationFinalizerService } from '../cancellation/payment-can
 import {
   buildFullPaymentCancelRequest,
   buildFullReservationPaymentCancelRequest,
+  canSubmitPolicyPartialRefund,
   readStoredPaymentCancelRequest,
   hasProviderCancelForCommand,
   hasUnchangedCancellationBalance,
@@ -448,7 +449,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
           '취소 요청의 결제사 재전송 기한(15일)이 지났습니다. 관리자 환불 처리로 재조정해주세요',
         );
       }
-      if (command.options.cancelAmount !== undefined && queried.isPartialCancelable !== true) {
+      if (command.options.cancelAmount !== undefined && !canSubmitPolicyPartialRefund(queried, command, amountSnapshot)) {
         const escrowDenied = command.options.sealedRefundAccount && queried.useEscrow === true && queried.isPartialCancelable === false
           && Boolean(amountSnapshot && hasUnchangedCancellationBalance(queried, amountSnapshot)) && !hasProviderCancelForCommand(queried, command);
         if (!escrowDenied && cancellationQuote && amountSnapshot && storedCommand?.options.idempotencyKey) {

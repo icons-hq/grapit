@@ -119,6 +119,22 @@ export function hasUnchangedCancellationBalance(response: TossPaymentResponse, s
     && Math.round((response.balanceAmount ?? -1) * scale) === snapshot.balanceBeforeMinor;
 }
 
+/** Toss reports false for overseas cards even when it can accept a partial cancel. */
+export function canSubmitPolicyPartialRefund(payment: TossPaymentResponse, command: PaymentCancelRequest, snapshot: unknown): boolean {
+  if (payment.isPartialCancelable === true) return true;
+  const { options } = command;
+  return payment.isPartialCancelable === false
+    && options.secretKeyScope === 'overseas-card' && options.currency === 'USD' && payment.currency === 'USD'
+    && payment.paymentKey === command.paymentKey && Boolean(options.idempotencyKey)
+    && (payment.status === 'DONE' || payment.status === 'PARTIAL_CANCELED')
+    && !payment.useEscrow && !options.sealedRefundAccount
+    && !payment.cancels?.some((cancel) => cancel.cancelStatus === 'IN_PROGRESS')
+    && !hasProviderCancelForCommand(payment, command)
+    && isRecord(snapshot) && typeof options.cancelAmount === 'number' && options.cancelAmount > 0
+    && snapshot.amountMinor === Math.round(options.cancelAmount * 100)
+    && hasUnchangedCancellationBalance(payment, snapshot);
+}
+
 /**
  * The provider still holds more than the local ledger expects (for example a seat that was cancelled only in
  * Grabit and refunded out of band). Our cancellation can only lower the balance, so this proves the frozen

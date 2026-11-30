@@ -4,10 +4,13 @@ import {
   buildFullReservationPaymentCancelRequest,
   buildTicketItemPaymentCancelRequest,
   canBuildFullReservationPaymentCancelRequest,
+  canSubmitPolicyPartialRefund,
   resolvePaymentCancelSecretScope,
+  type PaymentCancelRequest,
   type PaymentCancelPaymentSnapshot,
   type PaymentCancelTicketItemSnapshot,
 } from './payment-cancel-policy.js';
+import type { TossPaymentResponse } from './toss-payments.client.js';
 
 const basePayment = (
   overrides: Partial<PaymentCancelPaymentSnapshot> = {},
@@ -30,6 +33,28 @@ const ticketItem = (
 });
 
 describe('payment cancel policy', () => {
+  it('limits the false-flag exception to a verified overseas-card USD refund', () => {
+    const command: PaymentCancelRequest = { paymentKey: 'card-1', reason: 'cancel booking', options: {
+      secretKeyScope: 'overseas-card', currency: 'USD', cancelAmount: 258.4, idempotencyKey: 'refund-1',
+    } };
+    const payment: TossPaymentResponse = { paymentKey: 'card-1', orderId: 'order-1', currency: 'USD',
+      status: 'DONE', totalAmount: 259.76, balanceAmount: 259.76, isPartialCancelable: false };
+    const amount = { currency: 'USD', originalAmountMinor: 25976, balanceBeforeMinor: 25976, amountMinor: 25840 };
+    expect(canSubmitPolicyPartialRefund(payment, command, amount)).toBe(true);
+    for (const secretKeyScope of ['default', 'foreign-easy-pay'] as const) {
+      expect(canSubmitPolicyPartialRefund(payment, { ...command, options: { ...command.options, secretKeyScope } }, amount)).toBe(false);
+    }
+    for (const change of [
+      { paymentKey: 'different' }, { useEscrow: true }, { currency: 'KRW' }, { status: 'CANCELED' },
+      { balanceAmount: 200 }, { isPartialCancelable: undefined },
+      { cancels: [{ cancelAmount: 5, cancelReason: 'other operation', cancelStatus: 'IN_PROGRESS', canceledAt: '' }] },
+    ]) {
+      expect(canSubmitPolicyPartialRefund({ ...payment, ...change }, command, amount)).toBe(false);
+    }
+    expect(canSubmitPolicyPartialRefund(payment, command, null)).toBe(false);
+    expect(canSubmitPolicyPartialRefund(payment, command, { ...amount, amountMinor: 20000 })).toBe(false);
+  });
+
   it('allocates cumulative foreign minor units without losing or over-refunding a cent', () => {
     const payment = basePayment({ amount: 300, provider: 'PAYPAL', currency: 'USD',
       providerChargeCurrency: 'USD', providerChargeAmountMinor: 100 });
