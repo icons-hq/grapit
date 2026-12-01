@@ -1005,6 +1005,31 @@ describe('ReservationDetailView QR ticket card', () => {
     expect(screen.queryByText(/체크카드는 연결 계좌.*2~5영업일/)).not.toBeInTheDocument();
   });
 
+  it.each([false, true])('bases the KRW receipt on all cancelled seats and keeps provider currencies separate (add-on: %s)', hasAddon => {
+    const original = createReservation();
+    const reservation = createReservation({
+      status: 'CANCELLED', ticketRefundAmount: 32000,
+      ticketItems: original.ticketItems.map(item => ({ ...item, status: 'CANCELLED', qrCredential: null, cancellation: {
+        cancelledAt: '2026-12-01T03:50:04Z', cancelReason: 'cancelled', cancellationFee: 0, serviceFeeRefund: 2000,
+        refundableAmount: 32000, refundStatus: 'COMPLETED', reopenState: 'AVAILABLE', reopenAt: null,
+      } })),
+      refundProviderAmount: { currency: 'USD', amountMinor: 6400, amountDecimal: '64.00' },
+      refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z', customerServiceCtaVisible: false },
+      addonRefundReceipts: hasAddon ? [{ reservationNumber: 'TEST-ADDON', status: 'completed', products: [],
+        refundableAmount: 80000, paymentMethod: 'CARD', paymentCurrency: 'KRW',
+        providerRefund: { currency: 'KRW', amountMinor: 80000, amountDecimal: '80000' } }] : [],
+    });
+    render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+    const total = screen.getByText('총 취소 금액').parentElement!;
+    expect(total).toHaveTextContent(hasAddon ? '144,000원' : '64,000원');
+    if (hasAddon) {
+      expect(screen.getByText(/64,000원 · USD 64.00 · 결제사 취소 완료/)).toBeVisible();
+      expect(screen.getByText(/TEST-ADDON · 결제사 취소 완료 · 80,000원/)).toBeVisible();
+    } else {
+      expect(screen.getByText('USD 64.00')).toBeVisible();
+    }
+  });
+
   it('shows bank transfer timing for a completed ticket even on older localized records', () => {
     const reservation = createReservation({
       status: 'CANCELLED', ticketRefundAmount: 380000, paymentInfo: { ...createReservation().paymentInfo!, method: '계좌이체', status: 'CANCELED' },

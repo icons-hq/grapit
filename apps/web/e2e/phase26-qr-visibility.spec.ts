@@ -266,11 +266,21 @@ test.describe('phase26 QR visibility', () => {
       await page.setViewportSize({ width, height: 900 });
       await enableBooking(page);
       await mockAuthenticatedSession(page);
+      const firstTicket = createReservationDetail().ticketItems[0]!;
       const detail = createReservationDetail({
-        status: 'CANCELLED', ticketItems: [], paymentMethod: '가상계좌',
-        ticketRefundAmount: 77000, refundProviderAmount: { currency: 'KRW', amountMinor: 77000, amountDecimal: '77000' },
-        addonRefundReceipts: [{ reservationNumber: 'ADDON-1001', products: [], status: 'completed', refundableAmount: 80000,
-          paymentMethod: 'CARD', paymentCurrency: 'KRW', providerRefund: null }],
+        status: 'CANCELLED', paymentMethod: 'CARD', totalAmount: 64000,
+        ticketItems: [1, 2].map(n => ({ ...firstTicket, id: '00000000-0000-4000-8000-00000000026' + n,
+          seatId: 'A-' + n, number: String(n), seatKey: '1F:A-' + n, status: 'CANCELLED', price: 30000,
+          serviceFee: 2000, qrCredential: null, cancellation: { cancelledAt: '2026-05-20T06:10:00.000Z',
+            cancelReason: 'Cancellation', refundableAmount: 32000, cancellationFee: 0, serviceFeeRefund: 2000,
+            refundStatus: 'COMPLETED', reopenState: 'AVAILABLE', reopenAt: null } })),
+        ticketRefundAmount: 32000, refundProviderAmount: { currency: 'USD', amountMinor: 6400, amountDecimal: '64.00' },
+        addonRefundReceipts: [
+          { reservationNumber: 'ADDON-1001', products: [], status: 'completed', refundableAmount: 80000,
+            paymentMethod: 'CARD', paymentCurrency: 'KRW', providerRefund: null },
+          { reservationNumber: 'ADDON-1002', products: [], status: 'completed', refundableAmount: 77000,
+            paymentMethod: '가상계좌', paymentCurrency: 'KRW', providerRefund: null },
+        ],
       });
       await page.route('**/api/v1/users/me/reservations**', route => route.fulfill({ json: [detail] }));
       await page.route(/\/api\/v1\/reservations\/phase26-qr-reservation(?:\?.*)?$/, route => route.fulfill({ json: detail }));
@@ -285,7 +295,9 @@ test.describe('phase26 QR visibility', () => {
       const card = charges.locator('xpath=ancestor::*[@data-slot="card"][1]');
       await expect(card).toContainText(bankNotice);
       await expect(card).toContainText(cardNotice);
-      await expect(card).toContainText('157,000');
+      await expect(card).toContainText('64,000');
+      await expect(card).toContainText('USD 64.00');
+      await expect(card).toContainText('221,000');
       await card.screenshot({ path: test.info().outputPath(`refund-by-payment-${locale}.png`) });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(errors).toEqual([]);

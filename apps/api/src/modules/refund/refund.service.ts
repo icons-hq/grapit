@@ -10,6 +10,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { boundedByRunDeadline } from '../../common/run-deadline.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { quoteBuyerRefund } from '../cancellation/ticket-addon-refunds.js';
 import { calculateTicketItemCancellationQuote } from '../cancellation/ticket-cancellation-policy.js';
@@ -157,6 +158,13 @@ export const REFUND_CANCEL_POST_WINDOW_MS = 15 * 24 * 60 * 60 * 1000;
 /** A claimed attempt that has not finished within this lease (crashed handler) may be claimed again. */
 export const REFUND_CANCEL_ATTEMPT_LEASE_MS = 10 * 60 * 1000;
 export const SEAT_RELEASE_ENQUEUE_FAILED_JOB_ID = 'JOB_ENQUEUE_FAILED';
+
+/** Finish each escrow lookup or POST inside pg-boss's seven-second shutdown drain. */
+export function escrowRefundProviderTimeout(stopping: boolean): number {
+  const timeoutMs = boundedByRunDeadline(5_000, { reserveMs: 5_000 });
+  if (stopping || timeoutMs <= 0) throw new TossPaymentError('NETWORK_ERROR', 'Escrow refund deferred to the next worker window');
+  return timeoutMs;
+}
 
 export function refundCancelRetryDelaySeconds(attempt: number): number {
   const index = Math.min(
@@ -498,7 +506,7 @@ export class RefundService {
   }
 
   /** Only called by the worker for an already recorded, definitively rejected request. */
-  async resumeConfirmedEscrowRefund(refundId: string): Promise<void> {
+  async resumeConfirmedEscrowRefund(refundId: string, queryBudget: () => number): Promise<void> {
     const refund = await this.loadRefundById(refundId);
     const meta = getRefundProviderMetadata(refund.providerMetadata);
     const command = readStoredPaymentCancelRequest(meta);
@@ -517,13 +525,14 @@ export class RefundService {
       || quote.refundableAmount >= payment.amount || (child && (meta.requestedBy !== 'system'
         || meta.ticketItemId !== reservation.addonTicketItemId || quote.items.length))) return;
 
-    const current = await this.tossPaymentsClient.queryPayment(command.paymentKey, { secretKeyScope: 'default' });
+    const current = await this.tossPaymentsClient.queryPayment(command.paymentKey, { secretKeyScope: 'default', timeoutMs: queryBudget() });
     const mid = this.tossPaymentsClient.virtualAccountMid;
     if (!current.escrowKey || !isUntouchedEscrowDeposit(current, payment, mid, meta.providerRefund)) return;
-    const escrow = await this.tossPaymentsClient.queryEscrow(current.escrowKey);
+    const escrow = await this.tossPaymentsClient.queryEscrow(current.escrowKey, queryBudget());
     if (escrow.id !== current.escrowKey || escrow.mid !== mid || escrow.targetType !== 'PAYMENT'
       || escrow.targetId !== payment.paymentKey || escrow.status !== 'CONFIRMED') return;
 
+    queryBudget();
     if (child) {
       await this.resumeEscrowAddon(refund, context, quote);
       return;
@@ -539,7 +548,7 @@ export class RefundService {
     };
     const next = await this.insertRequestedRefund(context, meta.cancelReason, actor, quote, options);
     if (!next.reused && next.status === 'requested') {
-      await this.runProviderCancelAttempt(context, next, quote, meta.cancelReason, actor);
+      await this.ensureRefundCancelRetryScheduled(next);
     }
   }
 
@@ -577,9 +586,7 @@ export class RefundService {
       )).returning();
       return updated;
     });
-    if (next) await this.runProviderCancelAttempt(context, next, quote, String(prior.cancelReason), {
-      kind: 'system', rejectedIdempotencyKey: previousCommand.options.idempotencyKey!,
-    });
+    if (next) await this.ensureRefundCancelRetryScheduled(next);
   }
 
   async requestAdminRefund(

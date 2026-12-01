@@ -688,7 +688,11 @@ export function ReservationDetailView({
   const addonCopy = getTicketAddonCopy(benefitLocale);
   const providerAmountKrw = reservation.refundProviderAmount?.currency === 'KRW' ? reservation.refundProviderAmount.amountMinor : null;
   const recordedTicketAmount = reservation.ticketRefundAmount ?? completedItemTotal;
-  const confirmedTicketAmount = ticketRefundCompleted ? providerAmountKrw ?? recordedTicketAmount ?? null : null;
+  // A reservation-level quote covers the seats remaining at that request. The completed
+  // seat records include earlier partial cancellations, even when the provider charged USD.
+  const confirmedTicketAmount = ticketRefundCompleted
+    ? providerAmountKrw ?? completedItemTotal ?? reservation.ticketRefundAmount ?? null
+    : null;
   const ticketMethod = reservation.paymentInfo?.method ?? reservation.paymentMethod ?? savedPaymentMethod?.method;
   const ticketCurrency = reservation.refundProviderAmount?.currency ?? reservation.paymentInfo?.providerChargeQuote?.currency ?? savedPaymentMethod?.currency;
   const ticketPosting = (confirmedTicketAmount ?? 0) > 0 ? refundPostingNotice(ticketMethod, ticketCurrency, copy.cancel) : null;

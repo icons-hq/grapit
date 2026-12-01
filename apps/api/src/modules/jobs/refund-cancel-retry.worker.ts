@@ -23,6 +23,7 @@ import {
 import {
   buildRefundCancelRetrySchedule,
   deferPolicyRefund,
+  escrowRefundProviderTimeout,
   getRefundErrorCode,
   getRefundErrorMessage,
   isDefiniteRefundCancelRejection,
@@ -393,13 +394,16 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
     let cancelAttempted = false;
     let providerAccepted = false;
     let definitePreflightRejection = false;
-    const amountSnapshot = getRefundProviderMetadata(context.refund.providerMetadata).providerRefund;
+    const metadata = getRefundProviderMetadata(context.refund.providerMetadata);
+    const amountSnapshot = metadata.providerRefund;
+    const providerTimeout = () => metadata.escrowConfirmationRetry === true
+      ? { timeoutMs: escrowRefundProviderTimeout(this.stopping) } : {};
     const accountRejected = rejectedRefundAccount(context.refund, context.payment);
     try {
       let queried: TossPaymentResponse;
       try {
         queried = await this.tossPaymentsClient.queryPayment(command.paymentKey, {
-          secretKeyScope: command.options.secretKeyScope,
+          ...providerTimeout(), secretKeyScope: command.options.secretKeyScope,
         });
       } catch {
         if (accountRejected) throw new TossPaymentError(context.refund.resultCode!, '거절된 환불계좌의 거래 상태를 다시 확인합니다');
@@ -437,7 +441,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '결제사가 중단한 취소 요청의 잔액을 대조해야 합니다');
       }
 
-      if (getRefundProviderMetadata(context.refund.providerMetadata).escrowConfirmationRetry === true
+      if (metadata.escrowConfirmationRetry === true
         && !isUntouchedEscrowDeposit(queried, context.payment, this.tossPaymentsClient.virtualAccountMid, amountSnapshot)) {
         throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '에스크로 구매확정 후 원결제 상태가 변경되어 대조가 필요합니다.');
       }
@@ -499,7 +503,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
       const response = await this.tossPaymentsClient.cancelPayment(
         command.paymentKey,
         command.reason,
-        command.options,
+        { ...command.options, ...providerTimeout() },
       );
 
       providerAccepted = true;
@@ -557,7 +561,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
       if (code !== REFUND_BALANCE_RECONCILIATION_CODE && cancelAttempted && isDefiniteRefundCancelRejection(error)) {
         let current: TossPaymentResponse;
         try {
-          current = await this.tossPaymentsClient.queryPayment(command.paymentKey, { secretKeyScope: command.options.secretKeyScope });
+          current = await this.tossPaymentsClient.queryPayment(command.paymentKey, { ...providerTimeout(), secretKeyScope: command.options.secretKeyScope });
         } catch {
           return this.rescheduleAfterTransientFailure(context, error, reason, nextRetryCount, cancellationQuote);
         }

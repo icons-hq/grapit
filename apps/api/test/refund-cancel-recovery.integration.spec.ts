@@ -4,13 +4,14 @@ import type { StartedTestContainer } from 'testcontainers';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { DrizzleDB } from '../src/database/drizzle.provider.js';
 import * as schema from '../src/database/schema/index.js';
 import { TossPaymentError } from '../src/modules/payment/toss-payments.client.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
+import { buildPgBossOptions, initializePgBoss, loadPgBossConstructor, PG_BOSS_JOB_NAMES, stopPgBossForShutdown } from '../src/modules/jobs/pgboss.provider.js';
 import { EscrowRefundReviewWorker } from '../src/modules/refund/escrow-refund-review.worker.js';
 import { RefundService } from '../src/modules/refund/refund.service.js';
 import { AdminBookingService } from '../src/modules/admin/admin-booking.service.js';
@@ -283,6 +284,50 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     expect(detail.status).toBe('CANCELLED');
     expect(detail.ticketItems).toHaveLength(4);
     expect(detail.ticketItems.every(item => item.status === 'CANCELLED' && !item.qrCredential)).toBe(true);
+  });
+
+  it('keeps historical and remaining USD ticket cancellations separate from a KRW add-on', async () => {
+    const f = await purchase({ ticketCount: 2, price: 30000, bookedAt: new Date() });
+    await db.update(payments).set({ providerChargeCurrency: 'USD', providerChargeAmountMinor: 6400,
+      providerMetadata: { secretKeyScope: 'overseas-card' } }).where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { currency: 'USD', totalAmount: 64, balanceAmount: 64 });
+    const parentToss = provider(f.snapshot);
+    const settlement = finalizer();
+    const buyer = new HistoricalSeatCancellationFixture(db, parentToss as never, {} as never, {} as never,
+      {} as never, {} as never, qr, undefined, undefined, settlement);
+
+    const addonOrder = randomUUID();
+    const [child] = await db.insert(reservations).values({ userId: f.userId, showtimeId: f.showtime.id,
+      reservationNumber: addonOrder.slice(0, 28), tossOrderId: addonOrder, status: 'CONFIRMED',
+      totalAmount: 80000, addonAmount: 80000, addonTicketItemId: f.items[1]!.id, cancelDeadline: f.reservation.cancelDeadline }).returning();
+    const addonKey = randomUUID();
+    await db.insert(payments).values({ reservationId: child!.id, paymentKey: addonKey, tossOrderId: addonOrder,
+      amount: 80000, method: 'CARD', currency: 'KRW', status: 'DONE', paidAt: new Date() });
+
+    await buyer.cancelTicketItem(f.reservation.id, f.items[0]!.id, f.userId, 'Historical seat refund');
+    const partial = await buyer.getReservationDetail(f.reservation.id, f.userId);
+    expect(partial).toMatchObject({ status: 'CONFIRMED', ticketRefundAmount: null,
+      refundProviderAmount: { currency: 'USD', amountMinor: 3200 } });
+    expect(partial.ticketItems.filter(item => item.status === 'CANCELLED')).toMatchObject([
+      { cancellation: { refundableAmount: 32000 } },
+    ]);
+
+    const refunds = new RefundService(db, parentToss as never, settlement);
+    await refunds.requestRefund(f.reservation.id, f.userId, 'Remaining ticket and add-on');
+    const addonToss = provider({ paymentKey: addonKey, orderId: addonOrder, status: 'DONE', currency: 'KRW',
+      totalAmount: 80000, balanceAmount: 80000, isPartialCancelable: true, cancels: [] });
+    const addonRefund = await refundOf(child!.id);
+    await new RefundCancelRetryWorker(db, addonToss as never, settlement).handleJob({ refundId: addonRefund.id, attempt: 1 });
+
+    const detail = await buyer.getReservationDetail(f.reservation.id, f.userId);
+    expect(detail).toMatchObject({ status: 'CANCELLED', ticketRefundAmount: 32000, refundTimeline: { currentState: 'COMPLETED' },
+      refundProviderAmount: { currency: 'USD', amountMinor: 6400 },
+      addonRefundReceipts: [{ status: 'completed', refundableAmount: 80000, providerRefund: { currency: 'KRW', amountMinor: 80000 } }],
+    });
+    expect(detail.ticketItems.map(item => [item.status, item.cancellation?.refundableAmount])).toEqual([
+      ['CANCELLED', 32000], ['CANCELLED', 32000],
+    ]);
+    expect(f.snapshot.cancels.map(cancel => cancel.cancelAmount)).toEqual([32, 32]);
   });
 
   it.each(['reservation', 'seat'] as const)('binds the actual PG transaction after a shortened %s cancellation reason', async scope => {
@@ -586,6 +631,33 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     expect(f.snapshot.cancels).toHaveLength(1);
   });
 
+  // Two schedulers see the same disposable database; only the durable consumer can advance a real refund.
+  async function runEscrowQueues(refundId: string, toss: ReturnType<typeof provider>) {
+    const PgBoss = loadPgBossConstructor();
+    const url = 'postgres://postgres:test@' + container.getHost() + ':' + container.getMappedPort(5432) + '/refund_recovery_test';
+    const boss = await initializePgBoss({ createBoss: () => new PgBoss(buildPgBossOptions(url, true)), processesJobs: true,
+      required: true, maxAttempts: 1 });
+    const service = new RefundService(db, toss as never, finalizer(), boss);
+    const workers = Array.from({ length: 2 }, () => new EscrowRefundReviewWorker(db,
+      new ConfigService({ TOSS_ESCROW_DELIVERY_ENABLED: 'true' }), service, boss));
+    try {
+      const posts = toss.cancelPayment.mock.calls.length;
+      await Promise.all(workers.map(worker => worker.onModuleInit()));
+      await vi.waitFor(async () => {
+        const jobs = await db.execute(sql`SELECT name FROM pgboss.job WHERE data->>'refundId' = ${refundId}`);
+        expect(jobs.rows.map(row => row.name).sort()).toEqual([PG_BOSS_JOB_NAMES.refundCancelRetry, PG_BOSS_JOB_NAMES.escrowRefundReview].sort());
+      }, { timeout: 12_000, interval: 100 });
+      expect(toss.cancelPayment).toHaveBeenCalledTimes(posts);
+      const [pending] = await db.select().from(refunds).where(eq(refunds.id, refundId));
+      expect(pending?.status).toBe('requested');
+      const retry = new RefundCancelRetryWorker(db, toss as never, finalizer(), boss);
+      await Promise.all([1, 2].map(() => retry.handleJob({ refundId, attempt: 1 })));
+    } finally {
+      await Promise.all(workers.map(worker => worker.onModuleDestroy()));
+      await stopPgBossForShutdown(boss);
+    }
+  }
+
   it('automatically resumes a rejected escrow partial refund once after verified purchase confirmation', async () => {
     const f = await purchase({ ticketCount: 1, price: 380000 });
     await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
@@ -600,25 +672,24 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     const first = await refundOf(f.reservation.id);
     expect(first.status).toBe('failed');
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
-    await service.resumeConfirmedEscrowRefund(first.id);
+    await service.resumeConfirmedEscrowRefund(first.id, () => 5_000);
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
     escrow.status = 'CONFIRMED';
     escrow.targetId = 'other-payment';
-    await service.resumeConfirmedEscrowRefund(first.id);
+    await service.resumeConfirmedEscrowRefund(first.id, () => 5_000);
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
     escrow.targetId = f.payment.paymentKey;
     denied = false;
     // A used credential or a bank-side refund still pending may not be resubmitted.
     await db.update(ticketItems).set({ admissionState: 'entered' }).where(eq(ticketItems.id, f.items[0]!.id));
-    await expect(service.resumeConfirmedEscrowRefund(first.id)).rejects.toThrow('입장');
+    await expect(service.resumeConfirmedEscrowRefund(first.id, () => 5_000)).rejects.toThrow('입장');
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
     await db.update(ticketItems).set({ admissionState: 'not_entered' }).where(eq(ticketItems.id, f.items[0]!.id));
     Object.assign(f.snapshot, { virtualAccount: { refundStatus: 'PENDING' } });
-    await service.resumeConfirmedEscrowRefund(first.id);
+    await service.resumeConfirmedEscrowRefund(first.id, () => 5_000);
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
     Object.assign(f.snapshot, { virtualAccount: { refundStatus: 'NONE' } });
-    const worker = new EscrowRefundReviewWorker(db, new ConfigService(), service);
-    await Promise.all([worker.sweep(), worker.sweep(), service.resumeConfirmedEscrowRefund(first.id)]);
+    await runEscrowQueues(first.id, toss);
     expect((await refundOf(f.reservation.id)).status).toBe('completed');
     expect((await service.getRefundPreview(f.reservation.id, f.userId)).refundTimeline?.requestedAt).toBe(first.requestedAt.toISOString());
     expect(f.snapshot.balanceAmount).toBe(2000);
@@ -650,9 +721,7 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     await retry.handleJob({ refundId: child.id, attempt: 1 });
     expect((await refundOf(addon!.id)).status).toBe('failed');
     snapshot.isPartialCancelable = true;
-    const service = new RefundService(db, toss as never, finalizer());
-    const worker = new EscrowRefundReviewWorker(db, new ConfigService(), service);
-    await Promise.all([worker.sweep(), worker.sweep()]);
+    await runEscrowQueues(child.id, toss);
     expect((await refundOf(addon!.id)).status).toBe('completed');
     expect(snapshot.balanceAmount).toBe(10000);
     expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
