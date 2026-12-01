@@ -344,7 +344,7 @@ export class QrTicketService implements OnModuleInit {
       throw new NotFoundException('QR 티켓을 찾을 수 없습니다');
     }
     const escrowAttempt = missingQr && orderedTickets.length && !issueContext.knownNonEscrow
-      ? this.escrowDelivery?.onTicketsIssued(input.paymentId) : undefined;
+      ? this.escrowDelivery?.onDigitalItemsIssued(input.paymentId) : undefined;
 
     const scheduledTickets = await this.ensureSingleReminderSchedule(
       orderedTickets as TicketWithSeatRecord[],
