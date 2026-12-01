@@ -333,7 +333,7 @@ export function AdminBenefitManager({ className }: { className?: string }) {
           : operationState.isPending ? <p role="status">결과 고정·지급 기록 조회 중</p> : <>
             <h2 className="font-semibold">{operationState.data?.resultLockedAt ? `결과 고정 · ${formatDateTime(operationState.data.resultLockedAt)}` : '결과 미고정 · 현장 지급 시도 전 변경 가능'}</h2>
             <p className="mt-2 text-gray-600">현장 지급 시도가 기록되면 설정 변경·실제 배정·이전 결과 복원을 제한합니다. 지급 완료 {operationState.data?.redeemedCount ?? 0}건</p>
-            <ul className="mt-3 space-y-2">{operationState.data?.history.length ? operationState.data.history.map((entry) => <li key={entry.id}>{entry.seatKey} · {entry.benefitName} · {entry.result === 'redeemed' ? '지급 완료' : entry.result === 'duplicate' ? '중복 요청' : '지급 거절'} · {formatDateTime(entry.createdAt)}</li>) : <li className="text-gray-500">현장 지급 시도 기록이 없습니다.</li>}</ul>
+            <ul className="mt-3 space-y-2">{operationState.data?.history.length ? operationState.data.history.map((entry) => <li key={entry.id}>{entry.seatKey} · {entry.benefitName} · {entry.result === 'corrected' ? '사용 정정 · 미지급 확인' : entry.result === 'redeemed' ? '지급 완료' : entry.result === 'duplicate' ? '중복 요청' : '지급 거절'} · {formatDateTime(entry.createdAt)}</li>) : <li className="text-gray-500">현장 지급 시도 기록이 없습니다.</li>}</ul>
           </>}
       </section>}
 

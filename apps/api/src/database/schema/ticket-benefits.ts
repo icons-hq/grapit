@@ -329,3 +329,14 @@ export const ticketBenefitRedemptionRecords = pgTable(
     ),
   ],
 );
+
+// One immutable correction per original handover. The original unit and receipt keep their identities.
+export const ticketBenefitRedemptionCorrections = pgTable('ticket_benefit_redemption_corrections', {
+  redemptionRecordId: uuid('redemption_record_id').primaryKey(),
+  operatorUserId: uuid('operator_user_id').notNull(),
+  reason: text('reason').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ name: 'tbrc_redemption_record_fk', columns: [t.redemptionRecordId], foreignColumns: [ticketBenefitRedemptionRecords.id] }).onDelete('restrict'),
+  foreignKey({ name: 'tbrc_operator_fk', columns: [t.operatorUserId], foreignColumns: [users.id] }).onDelete('restrict'),
+]);

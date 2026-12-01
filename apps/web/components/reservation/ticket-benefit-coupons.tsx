@@ -15,6 +15,13 @@ import { useAuthStore } from '@/stores/use-auth-store';
 type Locale = keyof BenefitEntitlement['displayCopy'];
 type State = 'available' | 'used' | 'inactive';
 
+const CORRECTED_NOTICE = {
+  ko: '이전 사용 기록이 미지급으로 정정됐습니다. 최신 쿠폰 상태를 확인해 주세요.',
+  en: 'The earlier redemption was corrected because the benefit was not handed over. Check the current coupon status.',
+  th: 'บันทึกการใช้สิทธิ์ก่อนหน้าได้รับการแก้ไขแล้วเนื่องจากยังไม่ได้รับสิทธิ์ กรุณาตรวจสอบสถานะคูปองล่าสุด',
+  'zh-CN': '此前的核销记录已更正为未发放。请查看券的最新状态。',
+} as const;
+
 const OPENING_NOTICE = {
   ko: '공연 당일 0시(한국시간)부터 현장 직원이 사용할 수 있습니다.',
   en: 'On-site staff can redeem this benefit from midnight on the show date (Korea time).',
@@ -145,7 +152,8 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, showDateTime, be
       if (result.outcome === 'redeemed' || result.outcome === 'duplicate') {
         setResults((previous) => ({ ...previous, [selected.id]: result }));
       } else {
-        setError(result.rejectionReason === BENEFIT_NOT_OPEN ? OPENING_NOTICE[locale] : copy.inactive);
+        setError(result.rejectionReason === BENEFIT_NOT_OPEN ? OPENING_NOTICE[locale] :
+          result.rejectionReason === 'BENEFIT_REDEMPTION_CORRECTED' ? CORRECTED_NOTICE[locale] : copy.inactive);
       }
     } catch {
       // Keep this attempt id on all retries, including closing/reopening after

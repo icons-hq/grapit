@@ -61,6 +61,7 @@ export {
   ticketBenefitEntitlements,
   ticketBenefitKindEnum,
   ticketBenefitRedemptionRecords,
+  ticketBenefitRedemptionCorrections,
   ticketBenefitRedemptionResultEnum,
   ticketBenefitRunModeEnum,
   ticketBenefitRuns,

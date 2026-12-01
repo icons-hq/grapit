@@ -21,6 +21,7 @@ import {
 import { DRIZZLE, type DrizzleDB } from '../../database/drizzle.provider.js';
 import {
   ticketBenefitEntitlements,
+  ticketBenefitRedemptionCorrections,
   ticketBenefitRedemptionRecords,
   ticketItems,
   reservations,
@@ -57,6 +58,7 @@ type PriorRedemptionRow = {
   deviceAttemptId: string;
 };
 type ExistingRedemptionRow = PriorRedemptionRow & {
+  corrected: boolean;
   redemptionChannel?: 'scanner_qr' | 'buyer_device';
   showtimeId: string;
   requestedShowtimeId: string | null;
@@ -342,6 +344,8 @@ export class BenefitRedemptionService {
         eq(ticketBenefitRedemptionRecords.showtimeId, showtimeId),
         eq(ticketBenefitRedemptionRecords.benefitEntitlementId, benefitEntitlementId),
         eq(ticketBenefitRedemptionRecords.result, 'redeemed'),
+        sql`NOT EXISTS (SELECT 1 FROM ${ticketBenefitRedemptionCorrections}
+          WHERE ${ticketBenefitRedemptionCorrections.redemptionRecordId} = ${ticketBenefitRedemptionRecords.id})`,
       ))
       .orderBy(desc(ticketBenefitRedemptionRecords.createdAt))
       .limit(1);
@@ -358,6 +362,8 @@ export class BenefitRedemptionService {
         id: ticketBenefitRedemptionRecords.id,
         showtimeId: ticketBenefitRedemptionRecords.showtimeId,
         requestedShowtimeId: ticketBenefitRedemptionRecords.requestedShowtimeId,
+        corrected: sql<boolean>`EXISTS (SELECT 1 FROM ${ticketBenefitRedemptionCorrections}
+          WHERE ${ticketBenefitRedemptionCorrections.redemptionRecordId} = ${ticketBenefitRedemptionRecords.id})`,
         ticketItemId: ticketBenefitRedemptionRecords.ticketItemId,
         benefitEntitlementId: ticketBenefitRedemptionRecords.benefitEntitlementId,
         scannerUserId: ticketBenefitRedemptionRecords.scannerUserId,
@@ -476,6 +482,9 @@ function responseForExistingAttempt(
   existingAttempt: ExistingRedemptionRow,
   entitlement: BenefitEntitlementRow,
 ): BenefitRedemptionResponse {
+  if (existingAttempt.corrected) {
+    return { outcome: 'not_eligible', benefitEntitlement: toBenefitEntitlement(entitlement), rejectionReason: 'BENEFIT_REDEMPTION_CORRECTED' };
+  }
   if (existingAttempt.result === 'redeemed') {
     return { outcome: 'redeemed', benefitEntitlement: toBenefitEntitlement(entitlement),
       redemptionEventId: existingAttempt.id, redeemedAt: toIso(existingAttempt.createdAt) };

@@ -25,6 +25,7 @@ import {
   ticketBenefitConfigurations,
   ticketBenefitEntitlements,
   ticketBenefitRedemptionRecords,
+  ticketBenefitRedemptionCorrections,
   ticketBenefits,
   ticketItems,
   showtimes,
@@ -97,12 +98,15 @@ export class AdminBenefitsService {
   async getOperationState(showtimeId: string): Promise<BenefitOperationState> {
     const [showtime] = await this.db.select({ id: showtimes.id }).from(showtimes).where(eq(showtimes.id, showtimeId));
     if (!showtime) throw new NotFoundException('회차를 찾을 수 없습니다.');
+    const corrected = sql`EXISTS (SELECT 1 FROM ${ticketBenefitRedemptionCorrections}
+      WHERE ${ticketBenefitRedemptionCorrections.redemptionRecordId} = ${ticketBenefitRedemptionRecords.id})`;
     const [[summary], history] = await Promise.all([
       this.db.select({ lockedAt: sql<string | null>`min(${ticketBenefitRedemptionRecords.createdAt})::text`,
-        redeemedCount: sql<number>`count(*) filter (where ${ticketBenefitRedemptionRecords.result} = 'redeemed')::int` })
+        redeemedCount: sql<number>`count(*) filter (where ${ticketBenefitRedemptionRecords.result} = 'redeemed' AND NOT ${corrected})::int` })
         .from(ticketBenefitRedemptionRecords).where(eq(ticketBenefitRedemptionRecords.showtimeId, showtimeId)),
       this.db.select({ id: ticketBenefitRedemptionRecords.id, seatKey: ticketItems.seatKey,
-        copy: ticketBenefitEntitlements.displayCopySnapshot, result: ticketBenefitRedemptionRecords.result,
+        copy: ticketBenefitEntitlements.displayCopySnapshot,
+        result: sql<string>`CASE WHEN ${corrected} THEN 'corrected' ELSE ${ticketBenefitRedemptionRecords.result}::text END`,
         createdAt: ticketBenefitRedemptionRecords.createdAt })
         .from(ticketBenefitRedemptionRecords)
         .innerJoin(ticketItems, eq(ticketItems.id, ticketBenefitRedemptionRecords.ticketItemId))
