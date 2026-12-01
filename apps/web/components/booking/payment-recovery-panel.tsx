@@ -1,6 +1,7 @@
 'use client';
 
 import { useId } from 'react';
+import { WalletRecoveryPanel } from './wallet-recovery-panel';
 import { VirtualAccountPanel } from './virtual-account-panel';
 import Link from 'next/link';
 import type { ReservationDetail, SupportedLocale } from '@grabit/shared';
@@ -15,7 +16,7 @@ import { useServerTimeReached } from '@/hooks/use-server-clock';
 import { formatEventTimeWithKstAnchor } from '@/lib/i18n/format';
 
 export type PaymentRecoverySnapshot = Pick<ReservationDetail,
-  'status' | 'paymentInfo' | 'paymentDeadlineAt' | 'checkoutStartedAt' | 'checkoutPaymentMethod' | 'tossOrderId'>;
+  'status' | 'paymentInfo' | 'paymentDeadlineAt' | 'checkoutStartedAt' | 'checkoutPaymentMethod' | 'tossOrderId' | 'walletState' | 'walletReview' | 'addonTicketItemId'> & Partial<Pick<ReservationDetail, 'showDateTime'>>;
 
 /** Presentation only. Neither a browser return nor elapsed time unlocks payment. */
 export function PaymentRecoveryPanel({ reservation, locale, onCheck, checking = false,
@@ -49,6 +50,10 @@ export function PaymentRecoveryPanel({ reservation, locale, onCheck, checking = 
   const deadline = Date.parse(reservation.paymentDeadlineAt);
   const asyncWallet = ['ALIPAY_PLUS', 'TRUEMONEY'].includes(reservation.checkoutPaymentMethod?.provider ?? '');
   const deadlinePassed = useServerTimeReached(Number.isFinite(deadline) ? deadline : null);
+  if (reservation.walletState && reservation.walletState !== 'paid') {
+    return <WalletRecoveryPanel key={reservation.tossOrderId} {...{ reservation, locale, onCheck, checking, checkedAt,
+      providerUnavailable, onReselect, changingMethod, changeError }} />;
+  }
   if (reservation.status === 'PENDING_PAYMENT' && reservation.paymentInfo?.virtualAccount && pending) {
     return <VirtualAccountPanel account={reservation.paymentInfo.virtualAccount} amount={reservation.paymentInfo.amount}
       orderId={reservation.tossOrderId} locale={locale} onCheck={onCheck} checking={checking} providerUnavailable={providerUnavailable} />;

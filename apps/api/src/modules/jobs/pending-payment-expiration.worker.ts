@@ -12,6 +12,7 @@ import { DRIZZLE, type DrizzleDB } from '../../database/drizzle.provider.js';
 import { BookingService } from '../booking/booking.service.js';
 import { AbandonedPaymentHandoffService } from '../payment/abandoned-payment-handoff.service.js';
 import { PaymentService } from '../payment/payment.service.js';
+import { WalletRecoveryService } from '../payment/wallet-recovery.service.js';
 import { boundedByRunDeadline } from '../../common/run-deadline.js';
 import { isBackgroundProcessingEnabled } from './pgboss.provider.js';
 
@@ -66,6 +67,7 @@ export class PendingPaymentExpirationWorker implements OnModuleInit, OnModuleDes
     @Optional() private readonly configService?: ConfigService,
     @Optional() private readonly abandonedHandoffs?: AbandonedPaymentHandoffService,
     @Optional() private readonly paymentService?: PaymentService,
+    @Optional() private readonly walletRecovery?: WalletRecoveryService,
   ) {}
 
   onModuleInit(): void {
@@ -175,8 +177,10 @@ export class PendingPaymentExpirationWorker implements OnModuleInit, OnModuleDes
     const expiredReservations = result.rows.map((row) =>
       mapExpiredPendingReservationRow(row as Record<string, unknown>)
     );
-    const abandonedHandoffs = await this.sweepAbandonedPaymentHandoffs(now);
-    const deposits = await this.sweepVirtualAccounts(now);
+    const [abandonedHandoffs, deposits] = await Promise.all([
+      this.sweepAbandonedPaymentHandoffs(now), this.sweepVirtualAccounts(now),
+      this.walletRecovery?.sweep().catch(() => this.logger.error('해외결제 재확인 작업 실패')),
+    ]);
     const unlockedSeats = 0;
 
     // Redis TTL owns lock expiration. A delayed sweep cannot distinguish this

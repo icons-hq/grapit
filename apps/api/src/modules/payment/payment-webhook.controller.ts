@@ -314,7 +314,7 @@ export class PaymentWebhookController {
       }
 
       if (
-        progress?.reservationStatus === 'CANCELLED'
+        (progress?.reservationStatus === 'CANCELLED' && progress.paymentAsyncStatus !== 'cancel_pending')
         || (
           progress?.paymentStatus === 'CANCELED'
           && progress.reservationStatus !== 'CONFIRMED'
@@ -871,6 +871,13 @@ export class PaymentWebhookController {
       && progress.reservationStatus === 'FAILED'
       && this.isAlipayDonePaymentEvent(body)
     ) {
+      return false;
+    }
+
+    const method = normalizeTossApprovedMethod(body.providerVerified?.method, body.providerVerified?.easyPayProvider);
+    if (incomingStatus === 'DONE' && progress.reservationStatus === 'CANCELLED'
+      && (!progress.paymentStatus || ['READY', 'IN_PROGRESS', 'EXPIRED', 'ABORTED'].includes(progress.paymentStatus))
+      && method.category === 'FOREIGN_EASY_PAY' && (method.provider === 'ALIPAY_PLUS' || method.provider === 'TRUEMONEY')) {
       return false;
     }
 

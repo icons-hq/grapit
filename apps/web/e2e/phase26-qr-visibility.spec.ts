@@ -163,6 +163,22 @@ async function expectNoRawSecrets(page: Page) {
 }
 
 test.describe('phase26 QR visibility', () => {
+  test('wallet list and detail show an unissued charge reversal without a ticket or another payment action', async ({ page }) => {
+    await enableBooking(page);
+    await mockAuthenticatedSession(page);
+    const detail = createReservationDetail({ status: 'FAILED', walletState: 'refund_pending', paymentInfo: null,
+      refundTimeline: null, ticketItems: [], paidAt: null, tossOrderId: 'wallet-test',
+      qrTicket: { status: 'REVOKED', token: '', jti: '', entryStatus: 'NOT_ENTERED', issuedAt: new Date().toISOString() },
+      checkoutStartedAt: new Date().toISOString(), checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS' } });
+    await page.route('**/api/v1/users/me/reservations**', route => route.fulfill({ json: [detail] }));
+    await page.route(/\/api\/v1\/reservations\/phase26-qr-reservation(?:\?.*)?$/, route => route.fulfill({ json: detail }));
+    await page.goto('/zh-CN/mypage?tab=wallet');
+    await page.getByRole('link', { name: /未出票款项正在撤销/ }).click();
+    await expect(page.getByRole('heading', { name: '未出票款项正在撤销' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '重新预订同一场次' })).toHaveCount(0);
+    await expect(page.getByTestId('qr-ticket-image')).toHaveCount(0);
+  });
+
   test('payment complete page exposes active QR access after confirmed payment', async ({ page }) => {
     await enableBooking(page);
     await mockAuthenticatedSession(page);

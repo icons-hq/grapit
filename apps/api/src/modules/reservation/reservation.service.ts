@@ -1,3 +1,4 @@
+import { asyncWalletCheckout, walletRecoveryState } from '../payment/wallet-recovery-state.js';
 import { matchingTicketCancelRows } from '../payment/toss-cancel-matcher.js';
 import { transactionFromCancelPost } from '../payment/toss-cancel-receipt.js';
 import { assertBookingVerificationComplete } from '../../common/booking-verification.js';
@@ -1333,7 +1334,17 @@ export class ReservationService {
       // prepares. A transaction-scoped checkout lock serializes the empty-set read.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
         ${`checkout:${userId}:${dto.showtimeId}`}, 0))`);
-      const activeCheckout = await tx.execute(sql`SELECT ${reservations.tossOrderId} AS order_id
+      // The same round trip fences late approvals of terminal wallet orders even
+      // when the buyer starts again directly from the seat map. Any failure of
+      // the replacement prepare rolls the fence back with the insert.
+      const activeCheckout = await tx.execute(sql`WITH superseded AS (
+        UPDATE ${reservations} SET wallet_retry_at = now()
+        WHERE user_id = ${userId} AND showtime_id = ${dto.showtimeId} AND status = 'FAILED'
+          AND addon_ticket_item_id IS NOT DISTINCT FROM ${dto.addonTicketItemId ?? null}::uuid
+          AND wallet_retry_at IS NULL AND ${asyncWalletCheckout}
+          AND EXISTS (SELECT 1 FROM payments p WHERE p.reservation_id = reservations.id
+            AND p.status IN ('EXPIRED','ABORTED','CANCELED'))
+      ) SELECT ${reservations.tossOrderId} AS order_id
         FROM ${reservations} WHERE ${reservations.userId} = ${userId}
         AND ${reservations.showtimeId} = ${dto.showtimeId} AND ${reservations.status} = 'PENDING_PAYMENT'
         AND ${dto.addonTicketItemId ? sql`${reservations.addonTicketItemId} = ${dto.addonTicketItemId}` : sql`${reservations.addonTicketItemId} IS NULL`}
@@ -1526,6 +1537,7 @@ export class ReservationService {
           totalAmount: reservations.totalAmount,
           createdAt: reservations.createdAt,
         },
+        walletState: walletRecoveryState,
         isPartiallyCancelled: sql<boolean>`${reservations.status} = 'CONFIRMED' AND EXISTS (
           SELECT 1 FROM ${ticketItems}
           WHERE ${ticketItems.reservationId} = ${reservations.id} AND ${ticketItems.status} = 'cancelled'
@@ -1543,6 +1555,7 @@ export class ReservationService {
         },
       })
       .from(reservations)
+      .leftJoin(payments, eq(payments.reservationId, reservations.id))
       .innerJoin(showtimes, eq(reservations.showtimeId, showtimes.id))
       .innerJoin(performances, eq(showtimes.performanceId, performances.id))
       .leftJoin(venues, eq(performances.venueId, venues.id))
@@ -1572,6 +1585,7 @@ export class ReservationService {
         id: row.reservation.id,
         reservationNumber: row.reservation.reservationNumber,
         status: row.reservation.status as ReservationStatus,
+        ...(row.walletState && { walletState: row.walletState }),
         isPartiallyCancelled: row.isPartiallyCancelled,
         performanceTitle: titles.get(row.performance.id)?.title ?? row.performance.title,
         posterUrl: row.performance.posterUrl,
@@ -1653,6 +1667,11 @@ export class ReservationService {
           providerCheckedAt: reservationPaymentFailureDiagnostics.providerCheckedAt,
           providerCheckMessage: reservationPaymentFailureDiagnostics.providerCheckMessage,
         },
+        walletState: walletRecoveryState,
+        walletCheckedAt: reservations.walletCheckedAt,
+        walletNextCheckAt: reservations.walletNextCheckAt,
+        walletSupportThreadId: reservations.walletSupportThreadId,
+        walletChargeReportedAt: reservations.walletChargeReportedAt,
         refund: refunds,
         payment: payments,
         seats: jsonRows(reservationSeats, eq(reservationSeats.reservationId, reservations.id)),
@@ -1783,6 +1802,15 @@ export class ReservationService {
       performanceGenre: row.performance.genre,
       showtimeId: row.reservation.showtimeId,
       tossOrderId: row.reservation.tossOrderId ?? null,
+      ...(row.walletState && {
+        walletState: row.walletState,
+        walletReview: {
+          checkedAt: row.walletCheckedAt?.toISOString() ?? null,
+          nextCheckAt: row.walletNextCheckAt?.toISOString() ?? null,
+          supportOpened: Boolean(row.walletSupportThreadId),
+          chargeReported: Boolean(row.walletChargeReportedAt),
+        },
+      }),
       ...(row.reservation.addonTicketItemId ? { addonTicketItemId: row.reservation.addonTicketItemId,
         addonParentReservationId: row.reservation.addonParentReservationId ?? undefined } : {}),
       checkoutPaymentMethod: row.reservation.checkoutPaymentMethod ?? null,

@@ -1649,7 +1649,7 @@ describe('PaymentService', () => {
         update: vi.fn(),
         insert: vi.fn(),
       };
-      const updateReservation = createMutationChain();
+      const updateReservation = createMutationChain([{ id: reservationId }]);
       const updatePayment = createMutationChain();
       const insertTicketItems = createMutationChain();
       const updateSeat = createMutationChain([{ id: randomUUID() }]);
@@ -4164,7 +4164,7 @@ describe('PaymentService', () => {
         update: vi.fn(),
         insert: vi.fn(),
       };
-      const updateReservation = createMutationChain();
+      const updateReservation = createMutationChain([{ id: reservationId }]);
       const updatePayment = createMutationChain();
       const insertTicketItems = createMutationChain();
       const updateSeat = createMutationChain([]);

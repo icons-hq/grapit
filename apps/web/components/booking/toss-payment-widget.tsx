@@ -25,6 +25,7 @@ import {
   isForeignCheckout,
   isSameCheckoutPaymentMethod,
 } from '@grabit/shared';
+import { isPaymentCheckoutDismissal } from '@/lib/booking/payment-return';
 import { getCheckoutCopy } from '@/lib/booking/checkout-copy';
 import type {
   FloorAwareSeatSelection,
@@ -448,9 +449,9 @@ function getHttpStatus(error: unknown): number | null {
  * payment, a free confirm lease and no confirm attempt. Any refusal leaves the order
  * in status review.
  */
-async function releaseTossPaymentHandoff(orderId: string): Promise<void> {
+async function releaseTossPaymentHandoff(orderId: string, clientExit?: 'handoff_reply_unknown' | 'before_sdk_request' | 'sdk_dismissed' | 'sdk_rejected'): Promise<void> {
   try {
-    await apiClient.post('/api/v1/payments/branch/release', { orderId }, {
+    await apiClient.post('/api/v1/payments/branch/release', { orderId, ...(clientExit && { clientExit }) }, {
       showErrorToast: false,
     });
   } catch {
@@ -804,7 +805,7 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
           // rejection committed nothing and may describe another tab's handoff.
           const statusCode = getHttpStatus(error);
           if (statusCode === null || statusCode >= 500) {
-            await releaseTossPaymentHandoff(orderId);
+            await releaseTossPaymentHandoff(orderId, pendingUrl ? 'handoff_reply_unknown' : undefined);
           }
           throw error;
         }
@@ -812,6 +813,7 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
         // From here the server holds Provider Handoff. If this document fails before the
         // provider checkout opens (for example NEED_CARD_PAYMENT_DETAIL), no provider
         // payment or webhook will ever exist, so hand the order back before reporting.
+        let calledSdk = false;
         try {
           if (branch.paymentDeadlineAt) {
             onPaymentDeadlineChange?.(branch.paymentDeadlineAt);
@@ -862,11 +864,14 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
           if (!isSameWidgetSelection(selection, selectedPaymentMethodRef.current)) {
             throw new Error(checkoutCopy.methodChanged);
           }
+          calledSdk = true;
           await widgets.requestPayment(
             requestPayload as Parameters<TossPaymentsWidgets['requestPayment']>[0],
           );
         } catch (error) {
-          await releaseTossPaymentHandoff(orderId);
+          const exit = !calledSdk ? 'before_sdk_request'
+            : isPaymentCheckoutDismissal((error as { code?: unknown } | null)?.code) ? 'sdk_dismissed' : 'sdk_rejected';
+          await releaseTossPaymentHandoff(orderId, pendingUrl ? exit : undefined);
           throw error;
         }
       },

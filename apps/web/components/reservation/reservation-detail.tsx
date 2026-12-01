@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/tooltip';
 import { CancelConfirmModal } from '@/components/reservation/cancel-confirm-modal';
 import { getCheckoutCopy, getCheckoutMethodLabel } from '@/lib/booking/checkout-copy';
+import { getWalletRecoveryCopy } from '@grabit/shared';
 import { PaymentRecoveryPanel } from '@/components/booking/payment-recovery-panel';
 import { ReservationAmountBreakdown } from '@/components/reservation/reservation-amount-breakdown';
 import { formatPaymentMethodLabel } from '@/lib/booking/payment-method-label';
@@ -579,7 +580,7 @@ export function ReservationDetailView({
   const cancellationCopy = getCancellationCopy(locale);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const statusConfig = STATUS_CONFIG[reservation.status];
-  const statusLabel = copy.status[statusConfig.labelKey];
+  const statusLabel = reservation.walletState ? getWalletRecoveryCopy(locale)[reservation.walletState] : copy.status[statusConfig.labelKey];
   const savedPaymentMethod = reservation.paymentInfo?.paymentMethod ?? reservation.checkoutPaymentMethod;
   const paymentMethodLabel = savedPaymentMethod
     ? getCheckoutMethodLabel(savedPaymentMethod, locale)
@@ -657,7 +658,7 @@ export function ReservationDetailView({
         providerMessagePrefix: visibleCopy.booking.paymentRecovery.providerMessagePrefix,
       })
     : null;
-  const showPaymentRecovery = progressGuidance?.kind === 'payment-processing';
+  const showPaymentRecovery = progressGuidance?.kind === 'payment-processing' || Boolean(reservation.walletState && reservation.walletState !== 'paid');
   const canResumePayment =
     progressGuidance?.kind === 'payment-pending' &&
     Boolean(onResumePayment);

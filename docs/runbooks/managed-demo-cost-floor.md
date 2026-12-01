@@ -54,6 +54,9 @@ flowchart LR
 
 The Job boots only the modules needed for pg-boss, payment/refund retry, payment confirm reconcile, QR email, cancelled-seat release, and pending-payment expiration. It runs one immediate expiration sweep, processes queued jobs for 30 seconds, and closes pg-boss, Nest, Redis, and PostgreSQL clients. A failed sweep is logged and still keeps the 30-second queue window open; the execution then exits non-zero. An execution whose pg-boss could not start or register workers also exits non-zero, so either case raises the failed-execution alert. At a five-minute schedule this is roughly 262,800 vCPU-seconds per month before startup variance, close to the Cloud Run Jobs free allocation.
 
+The same five-minute worker checks due Alipay+/TrueMoney handoffs and retries wallet result notices. Apply the additive wallet recovery migration through the normal deploy pipeline before starting the new worker/API. Pending orders from before rollout are picked up on the next eligible sweep; already-ended historical orders do not receive a bulk notification. For the operations inbox, expiry metrics, and the provider-evidence requirements for restarting a booking, see [wallet recovery](../adr/0010-preserve-prepared-checkout-across-provider-returns.md#unattended-asynchronous-wallet-recovery).
+
+
 ## Non-negotiable gates before mutation
 
 1. Keep `docs/runbooks/managed-demo-baseline-2026-08-25.md` unchanged as the restoration ledger.

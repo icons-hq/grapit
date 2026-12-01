@@ -210,6 +210,13 @@ export class EmailService {
     throw new Error('email verification retry loop exited unexpectedly');
   }
 
+  async sendWalletUpdate(to: string, subject: string, text: string, idempotencyKey: string): Promise<SendEmailResult> {
+    if (!this.resend) return { success: true };
+    const options = { idempotencyKey, signal: AbortSignal.timeout(5_000) };
+    const { data, error } = await this.resend.emails.send({ from: this.from, to, subject, text }, options);
+    return error ? { success: false, error: error.name } : { success: true, id: data?.id };
+  }
+
   qrTicketReminderPayloadHash(to: string, input: SendQrTicketReminderEmailInput): string {
     return hashQrTicketReminderRequest(buildQrTicketReminderRequest(this.from, to, input));
   }

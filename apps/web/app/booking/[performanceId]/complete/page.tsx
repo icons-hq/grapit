@@ -458,6 +458,16 @@ function CompletePageContent() {
     );
   }
 
+  if (paymentRecovery.reservation?.walletState && paymentRecovery.reservation.walletState !== 'paid') {
+    const saved = paymentRecovery.reservation;
+    return <main className="mx-auto max-w-2xl px-4 py-10">
+      <PaymentRecoveryPanel reservation={saved} locale={locale} onCheck={paymentCheck.check}
+        checking={paymentCheck.checking} checkedAt={paymentCheck.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
+        onReselect={() => void checkoutRestart.restart(saved, false)} changingMethod={checkoutRestart.restarting}
+        changeError={checkoutRestart.restartError} />
+    </main>;
+  }
+
   if (paymentRecovery.paymentStatus === 'expired') {
     return (
       <RecoveryStateCard

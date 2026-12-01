@@ -1275,6 +1275,72 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
     expect(seatA[0]?.status).toBe('available');
   });
 
+  it('reverses a verified late wallet charge on an operator-closed unpaid order and preserves the cancellation', async () => {
+    const f = await fixture(), r = await order(f), orderId = r.tossOrderId!, paymentKey = randomUUID();
+    const cancelledAt = new Date();
+    await db.update(reservations).set({ status: 'CANCELLED', cancelledAt, cancelReason: 'customer requested closure',
+      checkoutStartedAt: new Date(cancelledAt.getTime() - 600_000), providerChargeAmountMinor: 3536,
+      providerChargeRate: '0.00068', providerChargeCurrency: 'USD', providerChargeQuotedAt: cancelledAt }).where(eq(reservations.id, r.id));
+    const state = { paymentKey, orderId, method: '해외간편결제', easyPay: { provider: 'ALIPAY' }, status: 'DONE',
+      totalAmount: 35.36, balanceAmount: 35.36, currency: 'USD', approvedAt: cancelledAt.toISOString(),
+      cancels: [] as Array<{ cancelStatus: string; cancelReason: string; cancelRequestId?: string; canceledAt: string; cancelAmount: number }> };
+    const queryPayment = vi.fn(async () => structuredClone(state));
+    const cancelPayment = vi.fn(async (_key: string, reason: string, options: { cancelRequestId?: string }) => {
+      state.cancels.push({ cancelRequestId: options.cancelRequestId, cancelStatus: 'IN_PROGRESS', cancelAmount: 35.36,
+        cancelReason: reason, canceledAt: cancelledAt.toISOString() }); return structuredClone(state);
+    });
+    const toss = { queryPayment, cancelPayment };
+    const locks = { acquirePaymentConfirmLock: async () => true, refreshPaymentConfirmLock: async () => true,
+      releasePaymentConfirmLock: async () => {} };
+    const service = new PaymentService(db, undefined, qr, toss as never, undefined, undefined, locks as never);
+    const controller = new PaymentWebhookController(service, toss as never);
+    const event = { eventId: randomUUID(), eventType: 'PAYMENT_STATUS_CHANGED' as const, data: {
+      paymentKey, orderId, status: 'DONE', provider: 'ALIPAY_PLUS' as const, currency: 'USD', totalAmount: 35.36 } };
+    expect(await controller.handleTossWebhook(event)).toMatchObject({ processingResultCode: 'DONE_CANCEL_PENDING' });
+    const buyer = buyerCancellations({});
+    expect((await buyer.getReservationDetail(r.id, f.userId)).walletState).toBe('refund_pending');
+    expect(cancelPayment).toHaveBeenCalledTimes(1);
+    state.status = 'CANCELED'; state.balanceAmount = 0; state.cancels[0]!.cancelStatus = 'DONE';
+    expect(await service.recoverAsyncDoneCompensations(new Date(Date.now() + 20 * 60_000))).toMatchObject({ cancelled: 1 });
+    const result = await buyer.getReservationDetail(r.id, f.userId);
+    expect(result).toMatchObject({ status: 'CANCELLED', walletState: 'refunded', cancelReason: 'customer requested closure' });
+    expect(await db.select().from(ticketItems).where(eq(ticketItems.reservationId, r.id))).toHaveLength(0);
+    expect(cancelPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not issue an expired wallet when the buyer starts rebooking during late approval', async () => {
+    const f = await fixture();
+    const r = await order(f, '1F:A-1', 'FAILED');
+    const paymentKey = randomUUID(), orderId = r.tossOrderId!;
+    await db.insert(payments).values({ reservationId: r.id, paymentKey, tossOrderId: orderId,
+      method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', amount: 52000, status: 'EXPIRED' });
+    let reached!: () => void, resume!: () => void;
+    const reachedSeats = new Promise<void>(resolve => { reached = resolve; });
+    const continueApproval = new Promise<void>(resolve => { resume = resolve; });
+    const locks = {
+      acquirePaymentConfirmLock: async () => true, releasePaymentConfirmLock: async () => {},
+      refreshPaymentConfirmLock: async () => true, releaseRecoverySeatLocks: async () => {},
+      acquireRecoverySeatLocks: async () => { reached(); await continueApproval; return { acquired: true }; },
+    };
+    const cancelPayment = vi.fn(async (_key: string, reason: string) => ({ status: 'CANCELED', paymentKey, orderId,
+      totalAmount: 52000, cancels: [{ cancelAmount: 52000, cancelReason: reason, cancelStatus: 'DONE' }] }));
+    const service = new PaymentService(db, undefined, qr, { cancelPayment } as never, undefined, undefined, locks as never);
+    const done = { eventId: randomUUID(), eventType: 'PAYMENT_STATUS_CHANGED' as const, data: {
+      paymentKey, orderId, status: 'DONE', provider: 'ALIPAY_PLUS' as const, easyPay: 'ALIPAY',
+      method: 'FOREIGN_EASY_PAY', currency: 'KRW', totalAmount: 52000 } };
+    const approval = service.upsertAsyncPaymentProgress(done, 'DONE', 'payment_status_changed:done');
+    await reachedSeats;
+    try {
+      await expect(service.endUnconfirmedCheckout({ orderId, userId: f.userId, keepSelection: false }))
+        .resolves.toMatchObject({ ended: true });
+    } finally { resume(); }
+    await expect(approval).resolves.toBe('DONE_COMPENSATED_CHECKOUT_RESTARTED');
+    expect(await db.select().from(ticketItems).where(eq(ticketItems.reservationId, r.id))).toHaveLength(0);
+    expect(cancelPayment).toHaveBeenCalledTimes(1);
+    await service.upsertAsyncPaymentProgress({ ...done, eventId: randomUUID() }, 'DONE', 'payment_status_changed:done');
+    expect(cancelPayment).toHaveBeenCalledTimes(1);
+  });
+
   it('refunds a late DONE whose seat another buyer re-locked, then recovers an aborted refund until the PG cancels it', async () => {
     const f = await fixture();
     const r = await order(f, '1F:A-1');

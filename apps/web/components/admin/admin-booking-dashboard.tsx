@@ -114,13 +114,26 @@ function PaymentFailureBreakdown({ stats }: { stats?: BookingStats }) {
     }))
     .filter((item) => item.value > 0);
 
-  if (items.length === 0) {
+  const wallet = stats?.walletRecovery;
+  if (items.length === 0 && !wallet?.delayedOrders && !wallet?.expiredGroups) {
     return null;
   }
 
   return (
     <div className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-4 py-3 shadow-sm">
       <p className="text-sm font-semibold text-gray-900">실패/만료 분석</p>
+      {wallet && <div className="mt-2 space-y-1 text-sm">
+        <p>해외 지갑 30분 이상 확인 중 {wallet.delayedOrders}건</p>
+        {wallet.expiredGroups > 0 && <p>만료 후 동일 회차 재예매 · 만료 {wallet.expiredGroups} / 재시도 {wallet.retriedGroups}
+          {' / 현재 확정 '}{wallet.rebookedGroups} ({Math.round(100 * wallet.rebookedGroups / wallet.expiredGroups)}%)
+          <span className="block text-xs text-muted-foreground">구매자·회차별 집계. 추가 구매는 원 티켓별로 집계합니다.</span>
+        </p>}
+        {wallet.expiredOrders > 0 && <p className="text-xs text-muted-foreground">
+          만료 주문 {wallet.expiredOrders}건의 브라우저 기록 · 결제창 호출 전 {wallet.beforeSdk} · 닫힘 응답 {wallet.sdkDismissed}
+          {' · 결제창 오류 '}{wallet.sdkRejected} · 요청 응답 유실 {wallet.branchUnknown}
+          {' · 기록 없음 '}{wallet.expiredOrders - wallet.beforeSdk - wallet.sdkDismissed - wallet.sdkRejected - wallet.branchUnknown}
+        </p>}
+      </div>}
       <div className="mt-2 flex flex-wrap gap-2">
         {items.map((item) => (
           <span

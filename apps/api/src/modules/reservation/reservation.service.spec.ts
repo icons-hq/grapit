@@ -1945,6 +1945,7 @@ describe('ReservationService', () => {
       expect(order[0]).toBe('SELECT account_status FROM users WHERE id = $1 FOR KEY SHARE');
       expect(order[1]).toContain('pg_advisory_xact_lock');
       expect(order[2]).toContain('AS order_id');
+      expect(order[2]).toContain('SET wallet_retry_at');
       expect(order.slice(3)).toEqual(['insert', 'insert']);
       expect(execute).toHaveBeenCalledTimes(3);
     });

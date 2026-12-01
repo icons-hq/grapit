@@ -44,6 +44,14 @@ export function useRestartCheckout(options: {
         return true;
       }
       const base = getLocalizedPathname(`/booking/${reservation.performanceId}`, locale);
+      if (reservation.walletState === 'expired' || reservation.walletState === 'ended' || reservation.walletState === 'refunded') {
+        // A historical order owns no current browser locks. Another tab may already hold seats.
+        useBookingStore.getState().clearBooking();
+        void queryClient.invalidateQueries({ queryKey: ['reservations'] });
+        options.beforeNavigate?.();
+        router.replace(`${base}?showtimeId=${encodeURIComponent(reservation.showtimeId)}`);
+        return true;
+      }
       if (result.canKeepSelection && keepSelection && result.paymentDeadlineAt) {
         useBookingStore.getState().setBookingData({
           selectedSeats: reservation.seats, selectedAddons: reservation.addons ?? [],

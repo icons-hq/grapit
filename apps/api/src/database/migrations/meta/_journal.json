@@ -456,6 +456,13 @@
       "when": 1795504856870,
       "tag": "0064_buyer_locale_content",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796088632040,
+      "tag": "0065_wallet_recovery",
+      "breakpoints": true
     }
   ]
 }

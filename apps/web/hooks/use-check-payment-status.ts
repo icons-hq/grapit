@@ -5,6 +5,7 @@ import { apiClient } from '@/lib/api-client';
 
 /** Manual provider reconciliation is separate from cheap local-state polling. */
 export function useCheckPaymentStatus(orderId: string | null | undefined, refetch: () => Promise<unknown>) {
+  const [latestCheck, setLatestCheck] = useState<{ orderId: string; time: number }>();
   const [checking, setChecking] = useState(false);
   const [providerUnavailable, setProviderUnavailable] = useState(false);
   const currentOrder = useRef(orderId);
@@ -24,6 +25,7 @@ export function useCheckPaymentStatus(orderId: string | null | undefined, refetc
           '/api/v1/payments/status-check', { orderId }, { showErrorToast: false },
         );
         unavailable = result.outcome === 'unavailable';
+        if (result.outcome === 'checked' && currentOrder.current === orderId) setLatestCheck({ orderId, time: Date.now() });
       }
     } catch {
       unavailable = true;
@@ -34,5 +36,5 @@ export function useCheckPaymentStatus(orderId: string | null | undefined, refetc
       setChecking(false);
     }
   }, [orderId, refetch]);
-  return { check, checking, providerUnavailable };
+  return { check, checking, providerUnavailable, checkedAt: latestCheck?.orderId === orderId ? latestCheck?.time : undefined };
 }
