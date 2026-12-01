@@ -60,11 +60,12 @@ export function OrderSummary({ performanceTitle, posterUrl, showDateTime, venue,
   );
 }
 
-export function CheckoutAmountSummary({ seats, addons = [], totalPrice, quote, awaitingResult = false, paid = false }: {
+export function CheckoutAmountSummary({ seats, addons = [], totalPrice, quote, awaitingResult = false, paid = false, reviewSelection = false }: {
   seats: CheckoutSeat[];
   addons?: import('@grabit/shared').BookingAddonChoice[];
   totalPrice: number;
   quote?: ProviderChargeQuote;
+  reviewSelection?: boolean;
   awaitingResult?: boolean;
   paid?: boolean;
 }) {
@@ -87,6 +88,9 @@ export function CheckoutAmountSummary({ seats, addons = [], totalPrice, quote, a
       <dl className="space-y-3 text-sm md:text-base">
         {seats.length > 0 && <><div className="flex justify-between gap-4"><dt className="text-muted-foreground">{copy.ticketAmount}</dt><dd className="tabular-nums">{formatKrw(seats.reduce((sum, seat) => sum + seat.price, 0))}</dd></div>
         <div className="flex justify-between gap-4"><dt className="text-muted-foreground">{copy.serviceFee}</dt><dd className="tabular-nums">{formatKrw(seats.length * TICKET_SERVICE_FEE_KRW)}</dd></div></>}
+        {reviewSelection && seats.length > 0 && addons.length === 0 && <div className="flex justify-between gap-4">
+          <dt className="text-muted-foreground">{copy.paidAddons}</dt><dd>{copy.noneSelected}</dd>
+        </div>}
         {[...addonGroups.entries()].map(([key, { addon, quantity, amount }]) => {
           const seat = seats.find((item) => item.seatKey === addon.seatKey);
           const seatLabel = seat ? copy.seat.replace(/\{(\w+)\}/g, (_, key: string) => String(seat[key as keyof CheckoutSeat] ?? '')) : addon.seatKey;

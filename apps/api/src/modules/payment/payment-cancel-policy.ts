@@ -1,3 +1,4 @@
+import { categorizeTossMethodLabel } from './payment-method-policy.js';
 import type { TossPaymentCancelOptions, TossPaymentResponse } from './toss-payments.client.js';
 
 type PaymentCancelSecretScope =
@@ -117,6 +118,17 @@ export function hasUnchangedCancellationBalance(response: TossPaymentResponse, s
   return (response.currency === undefined || response.currency === snapshot.currency)
     && Math.round(response.totalAmount * scale) === snapshot.originalAmountMinor
     && Math.round((response.balanceAmount ?? -1) * scale) === snapshot.balanceBeforeMinor;
+}
+
+/** A new attempt after a definitive rejection may only touch the still-intact original deposit. */
+export function isUntouchedEscrowDeposit(current: TossPaymentResponse, payment: {
+  paymentKey: string; tossOrderId: string; amount: number;
+}, mid: string, snapshot: unknown): boolean {
+  return Boolean(mid && current.mId === mid && current.paymentKey === payment.paymentKey && current.orderId === payment.tossOrderId
+    && current.currency === 'KRW' && current.status === 'DONE' && categorizeTossMethodLabel(current.method) === 'VIRTUAL_ACCOUNT'
+    && current.useEscrow === true && current.escrowKey && current.isPartialCancelable === true
+    && current.totalAmount === payment.amount && current.balanceAmount === payment.amount && !current.cancels?.length
+    && current.virtualAccount?.refundStatus === 'NONE' && hasUnchangedCancellationBalance(current, snapshot));
 }
 
 /** Toss reports false for overseas cards even when it can accept a partial cancel. */

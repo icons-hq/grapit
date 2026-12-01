@@ -2,6 +2,8 @@
 
 import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Gift, Loader2 } from 'lucide-react';
+import { BENEFIT_NOT_OPEN, buyerBenefitOpensAt } from '@grabit/shared';
+import { useServerTimeReached } from '@/hooks/use-server-clock';
 import type { BenefitEntitlement, BenefitRedemptionRequest, BenefitRedemptionResponse, TicketItem } from '@grabit/shared';
 import { Button } from '@/components/ui/button';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
@@ -12,6 +14,13 @@ import { useAuthStore } from '@/stores/use-auth-store';
 
 type Locale = keyof BenefitEntitlement['displayCopy'];
 type State = 'available' | 'used' | 'inactive';
+
+const OPENING_NOTICE = {
+  ko: '공연 당일 0시(한국시간)부터 현장 직원이 사용할 수 있습니다.',
+  en: 'On-site staff can redeem this benefit from midnight on the show date (Korea time).',
+  th: 'เจ้าหน้าที่หน้างานสามารถใช้สิทธิ์นี้ได้ตั้งแต่เวลา 00:00 น. ของวันแสดง ตามเวลาเกาหลี',
+  'zh-CN': '演出当天韩国时间零点起，可由现场工作人员核销。',
+} as const;
 
 // Every warning is shown together, regardless of the app's current language.
 export const BENEFIT_USE_WARNINGS = [
@@ -68,6 +77,7 @@ function usedAt(value: string, locale: Locale) {
 interface TicketBenefitCouponsProps {
   reservationId: string;
   ticketItemId: string;
+  showDateTime: string;
   benefits: BenefitEntitlement[];
   ticketStatus: TicketItem['status'];
   token: string | null;
@@ -82,10 +92,11 @@ export function TicketBenefitCoupons(props: TicketBenefitCouponsProps) {
   return <TicketBenefitCouponList key={`${userId ?? ''}:${props.reservationId}:${props.ticketItemId}`} {...props} />;
 }
 
-function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticketStatus, token, seatLabel, locale }: TicketBenefitCouponsProps) {
+function TicketBenefitCouponList({ reservationId, ticketItemId, showDateTime, benefits, ticketStatus, token, seatLabel, locale }: TicketBenefitCouponsProps) {
   const copy = COPY[locale];
   const labels = getVisibleCopy(locale).bookingExtra.completeCard.benefits;
   const mutation = useBuyerBenefitRedeem(reservationId);
+  const redemptionOpen = useServerTimeReached(buyerBenefitOpensAt(showDateTime));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, BenefitRedemptionResponse>>({});
   const [error, setError] = useState<string | null>(null);
@@ -110,13 +121,14 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticket
   const confirmedHere = selectedId !== null && results[selectedId]?.outcome === 'redeemed';
   const showAlreadyUsed = selectedState === 'used' && !confirmedHere && !unresolvedAttempt;
   const kindLabel = (benefit: BenefitEntitlement) => benefit.kind === 'paid' ? copy.paid : benefit.kind === 'included' ? labels.included : labels.limited;
-  const stateLabel = (state: State) => state === 'used' ? labels.used : state === 'inactive' ? labels.inactive : labels.available;
+  const stateLabel = (state: State) => state === 'used' ? labels.used : state === 'inactive' ? labels.inactive :
+    redemptionOpen ? labels.available : { ko: '미사용', en: 'Unused', th: 'ยังไม่ได้ใช้', 'zh-CN': '未使用' }[locale];
 
   async function confirmUse() {
     if (!selected || submitting.current) return;
     let request = attempts.current.get(selected.id);
     if (!request) {
-      if (selectedState !== 'available') return;
+      if (!redemptionOpen || selectedState !== 'available') return;
       if (!token) { setError(copy.missing); return; }
       request = { token, showtimeId: selected.showtimeId, benefitEntitlementId: selected.id, deviceAttemptId: crypto.randomUUID(), confirmed: true };
       attempts.current.set(selected.id, request);
@@ -133,7 +145,7 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticket
       if (result.outcome === 'redeemed' || result.outcome === 'duplicate') {
         setResults((previous) => ({ ...previous, [selected.id]: result }));
       } else {
-        setError(copy.inactive);
+        setError(result.rejectionReason === BENEFIT_NOT_OPEN ? OPENING_NOTICE[locale] : copy.inactive);
       }
     } catch {
       // Keep this attempt id on all retries, including closing/reopening after
@@ -146,6 +158,8 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticket
 
   return <div data-testid={`ticket-benefits-${ticketItemId}`} className="mt-4 border-t border-border pt-4">
     <h4 className="flex items-center gap-2 text-sm font-semibold text-foreground"><Gift className="h-4 w-4" aria-hidden="true" />{labels.title}</h4>
+    {!redemptionOpen && currentBenefits.some(b => stateOf(b, ticketStatus) === 'available') &&
+      <p className="mt-2 text-sm text-muted-foreground">{OPENING_NOTICE[locale]}</p>}
     {currentBenefits.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">{labels.empty}</p> : <ul className="mt-3 flex flex-col gap-2">
       {currentBenefits.map((benefit) => {
         const state = stateOf(benefit, ticketStatus);
@@ -158,7 +172,7 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticket
             <div className="flex flex-wrap gap-1 text-xs"><Badge variant="outline">{kindLabel(benefit)}</Badge><Badge variant={state === 'available' ? 'default' : state === 'used' ? 'secondary' : 'outline'}>{stateLabel(state)}</Badge></div>
           </div>
           {state === 'used' && benefit.redeemedAt && <p className="mt-2 text-xs text-muted-foreground">{labels.redeemedAt.replace('{date}', usedAt(benefit.redeemedAt, locale))}</p>}
-          {(state === 'available' || unresolvedAttempts[benefit.id]) && <Button type="button" variant="outline" size="sm" className="mt-3 min-h-11 w-full" disabled={!token && !unresolvedAttempts[benefit.id]}
+          {((state === 'available' && redemptionOpen) || unresolvedAttempts[benefit.id]) && <Button type="button" variant="outline" size="sm" className="mt-3 min-h-11 w-full" disabled={!token && !unresolvedAttempts[benefit.id]}
             aria-label={`${name}${unit} ${unresolvedAttempts[benefit.id] ? RECOVERY_COPY[locale].retry : copy.open}`} onClick={() => { setError(null); setSelectedId(benefit.id); }}>{unresolvedAttempts[benefit.id] ? RECOVERY_COPY[locale].retry : copy.open}</Button>}
         </li>;
       })}
@@ -187,7 +201,7 @@ function TicketBenefitCouponList({ reservationId, ticketItemId, benefits, ticket
         {selectedState === 'inactive' && !error && !unresolvedAttempt && <p role="alert" className="text-sm text-muted-foreground">{copy.inactive}</p>}
         <AlertDialogFooter className="sticky -bottom-5 -mx-5 -mb-5 gap-2 border-t bg-background p-5 sm:flex-col">
           {selectedState === 'used' && !unresolvedAttempt ? <AlertDialogCancel ref={cancelButton} className="min-h-11 w-full">{copy.close}</AlertDialogCancel> : <>
-            <Button type="button" className="min-h-12 w-full whitespace-normal" disabled={mutation.isPending || (!unresolvedAttempt && (selectedState !== 'available' || !token))} onClick={() => { void confirmUse(); }}>
+            <Button type="button" className="min-h-12 w-full whitespace-normal" disabled={mutation.isPending || (!unresolvedAttempt && (selectedState !== 'available' || !token || !redemptionOpen))} onClick={() => { void confirmUse(); }}>
               {mutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}{unresolvedAttempt ? RECOVERY_COPY[locale].retry : copy.confirm}
             </Button>
             <AlertDialogCancel ref={cancelButton} className="min-h-11 w-full" disabled={mutation.isPending}>{copy.cancel}</AlertDialogCancel>

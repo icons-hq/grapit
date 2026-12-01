@@ -34,12 +34,15 @@ export function toRefundTimeline(refund: RefundRecord, now: Date = new Date()): 
   }
   // Historical expected_deposit_at values were created locally as +3 days.
   // Keep the processing follow-up threshold separate from issuer settlement.
+  const original = (refund.providerMetadata as { originalRequestedAt?: unknown } | null)?.originalRequestedAt;
+  const requestedAt = typeof original === 'string' && Number.isFinite(Date.parse(original))
+    ? new Date(original) : refund.requestedAt;
   const isDelayed = refund.status !== 'completed'
-    && refund.requestedAt.getTime() + REFUND_FOLLOW_UP_DELAY_MS < now.getTime();
+    && requestedAt.getTime() + REFUND_FOLLOW_UP_DELAY_MS < now.getTime();
 
   return {
     currentState: REFUND_TIMELINE_STATE_MAP[refund.status],
-    requestedAt: refund.requestedAt.toISOString(),
+    requestedAt: requestedAt.toISOString(),
     sentToPgAt: refund.sentToPgAt?.toISOString() ?? null,
     processedAtPgAt: refund.processingAtPgAt?.toISOString() ?? null,
     completedAt: refund.completedAt?.toISOString() ?? null,

@@ -64,12 +64,14 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
       </div>
     </>}
     {canClose && <p>{copy.missing}</p>}
+    {canClose && reservation.addonTicketItemId && <p>{copy.addonRetryWindow}</p>}
     {(canClose || state === 'buyer_closed') && <p className="text-sm">{copy.lateCharge}</p>}
     {(state === 'checking' || state === 'buyer_closed') && !reported && <Button variant="outline"
       disabled={!reservation.tossOrderId || report === 'sending' || changingMethod} onClick={() => void reportCharge()}>{copy.report}</Button>}
     {state === 'buyer_closed' && reported && <p role="status">{copy.reported}</p>}
     {state === 'buyer_closed' && report === 'error' && <p role="alert">{copy.reportError}</p>}
-    {canClose && <Button onClick={() => onReselect?.(true)} disabled={changingMethod || checking || report === 'sending'}>{copy.closeMissing}</Button>}
+    {canClose && <Button onClick={() => onReselect?.(true)} disabled={changingMethod || checking || report === 'sending'}>{reservation.addonTicketItemId ? copy.closeAddon : copy.closeMissing}</Button>}
+    {canRebook && reservation.addonTicketItemId && <p>{copy.addonAvailability}</p>}
     {canRebook && <Button onClick={() => onReselect?.()} disabled={changingMethod}>
       {reservation.addonTicketItemId ? copy.retryAddon : copy.rebook}
     </Button>}

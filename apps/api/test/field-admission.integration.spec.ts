@@ -82,12 +82,12 @@ describe('Seat-level field admission — HTTP and PostgreSQL', () => {
   }, 120000);
   afterAll(async () => { await app?.close(); await closePool?.(); await container?.stop(); });
 
-  async function fixture() {
+  async function fixture(showtimeAt = new Date()) {
     const id = randomUUID();
     const [buyer] = await db.insert(schema.users).values({ email: `${id}@example.test`, name: 'Two guests', phone: '+821000000000', gender: 'unspecified', birthDate: '1990-01-01' }).returning();
     const [event] = await db.insert(schema.performances).values({ title: 'Field rehearsal', genre: 'artist_celebrity', ageRating: 'All ages',
       status: 'selling', publishState: 'published', startDate: new Date('2099-01-01'), endDate: new Date('2099-01-02') }).returning();
-    const [show] = await db.insert(schema.showtimes).values({ performanceId: event!.id, dateTime: new Date('2099-01-01') }).returning();
+    const [show] = await db.insert(schema.showtimes).values({ performanceId: event!.id, dateTime: showtimeAt }).returning();
     const [order] = await db.insert(schema.reservations).values({ userId: buyer!.id, showtimeId: show!.id, reservationNumber: id.slice(0, 28),
       tossOrderId: id, status: 'CONFIRMED', totalAmount: 104000, cancelDeadline: new Date('2098-12-31') }).returning();
     const [payment] = await db.insert(schema.payments).values({ reservationId: order!.id, paymentKey: id, tossOrderId: id,
@@ -207,6 +207,22 @@ describe('Seat-level field admission — HTTP and PostgreSQL', () => {
       .send({ token: f.credentials[0]!.token, showtimeId: f.show.id, benefitEntitlementId: entitlementId,
         deviceAttemptId: attemptId, confirmed: true, ...overrides });
   }
+
+  it('blocks early buyer attempts without freezing benefit configuration and still allows staff redemption', async () => {
+    const f = await fixture(new Date('2099-02-13T06:00:00Z'));
+    const [benefit] = await db.select().from(schema.ticketBenefitEntitlements).where(eq(schema.ticketBenefitEntitlements.ticketItemId, f.items[0]!.id));
+    const attempt = randomUUID();
+    const blocked = await buyerRedeem(f, benefit!.id, attempt);
+    expect(blocked.body).toMatchObject({ outcome: 'not_eligible', rejectionReason: 'BENEFIT_NOT_OPEN', benefitEntitlement: { state: 'active' } });
+    const retry = await buyerRedeem(f, benefit!.id, attempt);
+    expect(retry.body).toMatchObject({ outcome: 'not_eligible', rejectionReason: 'BENEFIT_NOT_OPEN' });
+    const records = await db.select().from(schema.ticketBenefitRedemptionRecords)
+      .where(eq(schema.ticketBenefitRedemptionRecords.showtimeId, f.show.id));
+    expect(records).toHaveLength(0);
+    const scanner = await request(app.getHttpServer()).post('/field/benefits/redeem').send({ token: f.credentials[0]!.token,
+      showtimeId: f.show.id, benefitEntitlementId: benefit!.id, deviceAttemptId: randomUUID(), confirmed: true });
+    expect(scanner.body.outcome).toBe('redeemed');
+  });
 
   it('redeems included and individual purchased units on the owner device after entry with explicit actor audit', async () => {
     const f = await fixture();

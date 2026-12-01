@@ -1,6 +1,6 @@
 'use client';
 
-import { catalogText, formatPerformanceAge, formatPerformanceRuntime } from '@grabit/shared';
+import { catalogText, CHECKOUT_CONFIGURABLE_PAYMENT_METHODS, formatPerformanceAge, formatPerformanceRuntime } from '@grabit/shared';
 
 import { use, useEffect, useState } from 'react';
 import Image from 'next/image';
@@ -16,6 +16,7 @@ import { CurrencyDisplay } from '@/components/i18n/currency-display';
 import { formatBookingOpensAtKst, parseBookingStartMs, resolveBookingStartPerformanceStatus } from '@/components/performance/performance-display-status';
 import { PerformancePeriod } from '@/components/performance/performance-period';
 import { DetailImageGallery } from '@/components/performance/detail-image-gallery';
+import { formatPaymentMethodLabel } from '@/lib/booking/payment-method-label';
 import { SalesInfo } from '@/components/performance/sales-info';
 import { InstagramSupportLink } from '@/components/support/instagram-support-link';
 import { TicketActions } from '@/components/performance/ticket-actions';
@@ -61,6 +62,8 @@ export default function PerformanceDetailPage({ params }: { params: Promise<{id:
   const showDescription = performance.descriptionVisible !== false;
   const showSales = performance.salesInfoVisible !== false;
   const salesInfo = showSales ? stripStandardCancellationCopy(performance.salesInfo ?? null) : null;
+  const paymentMethods = CHECKOUT_CONFIGURABLE_PAYMENT_METHODS.filter(method =>
+    performance.bookingPolicy?.allowedPaymentMethods?.includes(method));
   const nav = [
     {id:'detail-images',label:copy.performance.detailImagesTitle},
     ...(performance.castings.length ? [{id:'cast',label:ticket.cast}] : []),
@@ -86,7 +89,10 @@ export default function PerformanceDetailPage({ params }: { params: Promise<{id:
       <dl className="ticket-detail-facts">
         {performance.venue && <><dt>{copy.performance.venueLabel}</dt><dd><a href="#venue">{catalogText(performance.venue.name, locale)} ›</a></dd></>}
         <dt>{copy.performance.scheduleLabel}</dt><dd><PerformancePeriod startDate={performance.startDate} endDate={performance.endDate} locale={locale} fallback={copy.home.dateUnknown} />
-          {opening && <p className="ticket-detail-opening" data-testid="performance-booking-opens-at">{copy.home.bookingOpens.replace('{date}',opening)}</p>}</dd>
+          {opening && <>
+            <p className="ticket-detail-opening" data-testid="performance-booking-opens-at">{copy.home.bookingOpens.replace('{date}',opening)}</p>
+            {availability.bookingEnabled && <p>{copy.performance.openingUpdates}</p>}
+          </>}</dd>
         {performance.runtime && <><dt>{copy.performance.runtimeLabel}</dt><dd>{formatPerformanceRuntime(performance.runtime, locale)}</dd></>}
         <dt>{copy.performance.ageLabel}</dt><dd>{formatPerformanceAge(performance.ageRating, locale)}</dd>
       </dl>
@@ -102,6 +108,11 @@ export default function PerformanceDetailPage({ params }: { params: Promise<{id:
       </section>
       <section id={showSales ? 'sales-copy' : 'cancellation-policy'} className="ticket-detail-section">
         <h2>{showSales ? copy.performance.salesTab : copy.performance.refundTitle}</h2>
+        {showSales && paymentMethods.length > 0 && <div className="my-4">
+          <h3>{copy.performance.salePaymentMethods}</h3>
+          <p>{paymentMethods.map(method => formatPaymentMethodLabel(method, copy.reservation.detail.paymentMethods)).join(' · ')}</p>
+          <p className="mt-1 text-sm">{copy.performance.salePaymentAvailability}</p>
+        </div>}
         {salesInfo && <SalesInfo text={salesInfo} label={copy.performance.salesTab} />}
         <p className="my-4">{copy.support.title} · <InstagramSupportLink copy={copy.support} /></p>
         {showSales && <h3 id="cancellation-policy" className="scroll-mt-24">{copy.performance.refundTitle}</h3>}

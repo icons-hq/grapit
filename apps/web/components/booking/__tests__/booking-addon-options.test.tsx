@@ -15,6 +15,13 @@ const snapshot: BookingAddonSnapshot = { showtimeId: 'show', generatedAt: new Da
   addons: [{ id: 'photo', identity: 'photo', displayCopy, price: 150000, capacity: 58, eligibleTierNames: ['SVIP'], active: true, sortOrder: 0, available: 0, held: 58, sold: 0 }], selections: [] };
 
 describe('limited paid options and checkout amounts', () => {
+  it('identifies a seat-only purchase before handoff and avoids guessing about a recovered order', () => {
+    language.value = 'zh-CN';
+    const view = render(<CheckoutAmountSummary seats={[seat]} totalPrice={382000} addons={[]} reviewSelection />);
+    expect(screen.getByText('未选择')).toBeVisible();
+    view.rerender(<CheckoutAmountSummary seats={[seat]} totalPrice={382000} />);
+    expect(screen.queryByText('未选择')).toBeNull();
+  });
   it.each([
     ['th', 'เลือกสิทธิพิเศษแบบมีค่าใช้จ่าย', 'เพิ่มตัวเลือก'],
     ['zh-CN', '选择付费加购项目', '添加项目'],
