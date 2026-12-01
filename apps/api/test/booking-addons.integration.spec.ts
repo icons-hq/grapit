@@ -14,6 +14,8 @@ import { finalizeReservationAddons, releaseUnboundAddonHolds, reservationAddonTo
 import { BookingAddonsService, type AddonActor } from '../src/modules/booking-addons/booking-addons.service.js';
 import { ReservationFinalizationService } from '../src/modules/reservation/reservation-finalization.service.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
+import { EscrowDeliveryStore } from '../src/modules/payment/escrow-delivery.store.js';
+import type { EscrowDeliveryService } from '../src/modules/payment/escrow-delivery.service.js';
 import { RefundCancelRetryWorker } from '../src/modules/jobs/refund-cancel-retry.worker.js';
 import { ReservationService } from '../src/modules/reservation/reservation.service.js';
 import { HistoricalSeatCancellationFixture } from './helpers/historical-seat-cancellation.js';
@@ -100,7 +102,8 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
     });
   }
 
-  function holderCheckout(f: Awaited<ReturnType<typeof fixture>>, ticket: typeof schema.ticketItems.$inferSelect, unitIndex = 1) {
+  function holderCheckout(f: Awaited<ReturnType<typeof fixture>>, ticket: typeof schema.ticketItems.$inferSelect, unitIndex = 1,
+    escrow?: EscrowDeliveryService) {
     const now = new Date().toISOString();
     const input: PrepareReservationRequest = { orderId: `GRP-${randomUUID()}`, showtimeId: f.showtimeId,
       addonTicketItemId: ticket.id, seats: [], addons: [{ addonId: f.addonId, seatKey: ticket.seatKey, unitIndex }], amount: 150000,
@@ -118,7 +121,8 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
       NODE_ENV: 'test', PAYPAL_CHECKOUT_ENABLED: 'false', ALIPAY_CHECKOUT_ENABLED: 'true', PAYPAL_KRW_USD_RATE: '0.0007',
       TOSS_FOREIGN_EASY_PAY_SECRET_KEY: 'isolated-local-fixture',
     }));
-    const finalizer = new ReservationFinalizationService(db, provider as never, locks as never, f.gateway as never, undefined, fx);
+    const finalizer = new ReservationFinalizationService(db, provider as never, locks as never, f.gateway as never, undefined, fx,
+      undefined, undefined, escrow);
     const checkout = new ReservationService(db, provider as never, f.booking as never, f.gateway as never,
       { assertBookingEnabled: vi.fn() } as never, { assertRequiredConsents: vi.fn(), captureConsent: vi.fn() } as never,
       undefined, finalizer, fx);
@@ -129,7 +133,9 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
     const f = await fixture(1);
     const original = await pending(f, 0, false);
     const ticket = await issue(original, 0);
-    const { input, checkout, provider, locks, fx } = holderCheckout(f, ticket);
+    const store = new EscrowDeliveryStore(db);
+    const escrow = { onDigitalItemsIssued: vi.fn((paymentId: string) => store.readOrder(paymentId)) };
+    const { input, checkout, provider, locks, fx } = holderCheckout(f, ticket, 1, escrow as never);
     if (mode === 'async') {
       await db.insert(schema.bookingPolicies).values({ performanceId: f.performanceId, allowedPaymentMethods: ['CARD', 'FOREIGN_EASY_PAY'] });
       input.paymentMethod = { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD', pendingUrlRequired: true };
@@ -151,10 +157,25 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
       expect(provider.confirmPayment).toHaveBeenCalledTimes(1);
     } else {
       expect(prepared.providerChargeQuote?.amountDecimal).toBe('105.00');
-      const service = new PaymentService(db, f.gateway as never, undefined, undefined, fx, undefined, locks as never);
+      const service = new PaymentService(db, f.gateway as never, undefined, undefined, fx, undefined, locks as never, undefined, escrow as never);
       const payload = { eventType: 'PAYMENT_STATUS_CHANGED', data: { paymentKey: pay.paymentKey, orderId: pay.orderId, status: 'DONE',
         provider: 'ALIPAY_PLUS' as const, easyPay: 'ALIPAY', method: 'FOREIGN_EASY_PAY', currency: 'USD', totalAmount: 105 } };
       for (let n = 0; n < 2; n++) await service.upsertAsyncPaymentProgress({ ...payload, eventId: randomUUID() }, 'DONE', 'payment_status_changed:done');
+    }
+    const [child] = await db.select().from(schema.payments).where(eq(schema.payments.reservationId, prepared.reservationId));
+    expect(escrow.onDigitalItemsIssued).toHaveBeenCalledExactlyOnceWith(child!.id);
+    if (mode === 'sync') {
+      const [entitlement] = await db.select().from(schema.ticketBenefitEntitlements)
+        .where(eq(schema.ticketBenefitEntitlements.ticketItemId, ticket.id));
+      expect(await escrow.onDigitalItemsIssued.mock.results[0]!.value).toMatchObject({ hold: null, receivedAt: entitlement!.createdAt });
+      const claim = await store.claim(child!.id, child!.paidAt!, true, false);
+      const send = vi.fn();
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT id FROM reservations WHERE id = ${original.id} FOR UPDATE`);
+        expect(await store.submitUnderOrderLock(child!.id, claim!.claimToken, send))
+          .toMatchObject({ outcome: 'retry', reason: 'ORDER_OR_CLAIM_BUSY' });
+      });
+      expect(send).not.toHaveBeenCalled();
     }
     const receipt = await checkout.getReservationDetail(original.id, actor.id);
     expect(receipt).toMatchObject({ totalAmount: 382000, ticketAddonAccess: [{ ticketItemId: ticket.id, hasOrders: true }],

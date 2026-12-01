@@ -1345,7 +1345,7 @@ export class PaymentService {
       return expired ? 'EXPIRED' : refundedDeposit ? 'CANCELED' : state.status;
     });
     if (!result.acquired) throw new PaymentOrderBusyException('가상계좌 상태를 확인 중입니다.');
-    if (restoredPaymentId) await this.escrowDelivery?.onTicketsIssued(restoredPaymentId);
+    if (restoredPaymentId) await this.escrowDelivery?.onDigitalItemsIssued(restoredPaymentId);
     return result.value;
   }
 
@@ -3222,14 +3222,18 @@ export class PaymentService {
       );
     }
 
-    if (this.qrTicketService && committedPaymentId && !reservation.addonTicketItemId) {
+    if (reservation.addonTicketItemId) {
+      await Promise.all([
+        committedPaymentId && this.escrowDelivery?.onDigitalItemsIssued(committedPaymentId),
+        this.bookingGateway?.publishAddonStockChanged(reservation.showtimeId).catch(() => undefined),
+      ]);
+    } else if (this.qrTicketService && committedPaymentId) {
       await this.qrTicketService.ensureIssuedTicketsForReservation({
         reservationId: reservation.id,
         paymentId: committedPaymentId,
       });
     }
 
-    if (reservation.addonTicketItemId) await this.bookingGateway?.publishAddonStockChanged(reservation.showtimeId).catch(() => undefined);
     return recoveredPaymentKey ? 'DONE_RECOVERED_PAYMENT_KEY' : 'DONE_APPLIED';
   }
 
