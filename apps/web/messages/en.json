@@ -411,7 +411,8 @@
       "signupComplete": "Sign-up is complete. Please verify your email.",
       "under14Blocked": "Users under 14 cannot sign up",
       "temporaryError": "A temporary error occurred. Please try again shortly.",
-      "emailUnavailable": "This email is already in use"
+      "emailUnavailable": "This address is unavailable for signup.",
+      "emailUnavailableHelp": "To access an existing account, use the sign-in method you used to register. If you closed your account, sign up with another email address you can verify."
     },
     "social": {
       "kakaoButton": "Continue with Kakao",
@@ -990,6 +991,7 @@
   "resetPassword": {
     "sentTitle": "Password reset requested",
     "sentBody": "If you use a password to sign in with {email}, check your inbox and spam folder for a reset link.",
+    "signInHelp": "If you signed up through a social provider, choose the same provider on the sign-in page. Closed accounts do not receive reset emails.",
     "requestFailed": "We couldn’t submit your request. Please try again shortly.",
     "backToLogin": "Back to login",
     "requestTitle": "Find password",

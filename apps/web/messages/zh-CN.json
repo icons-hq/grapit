@@ -411,7 +411,8 @@
       "signupComplete": "注册已完成。请进行邮箱验证。",
       "under14Blocked": "未满14周岁无法注册",
       "temporaryError": "暂时发生错误。请稍后再试。",
-      "emailUnavailable": "该邮箱已被使用"
+      "emailUnavailable": "此邮箱无法用于注册。",
+      "emailUnavailableHelp": "如需登录已有账户，请使用注册时的登录方式。如果已注销账户，请使用其他可接收验证码的邮箱重新注册。"
     },
     "social": {
       "kakaoButton": "使用 Kakao 继续",
@@ -990,6 +991,7 @@
   "resetPassword": {
     "sentTitle": "已提交密码重置请求",
     "sentBody": "如果你使用 {email} 和密码登录，请在收件箱和垃圾邮件文件夹中查找重置链接。",
+    "signInHelp": "如果您使用第三方账号注册，请在登录页面选择原来的登录方式。已注销的账户不会收到密码重置邮件。",
     "requestFailed": "未能提交请求，请稍后重试。",
     "backToLogin": "返回登录",
     "requestTitle": "找回密码",
