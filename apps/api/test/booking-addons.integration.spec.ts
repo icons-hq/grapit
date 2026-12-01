@@ -360,7 +360,7 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
     expect((await f.service.ticketOptions(ticket.id, actor)).orders[0]).toMatchObject({ status: 'CANCELLED', refundStatus: 'completed', refundableAmount: sample.childRefund });
     if (sample.scope === 'reservation') {
       expect((await checkout.getReservationDetail(original.id, actor.id)).addonRefundReceipts)
-        .toMatchObject([{ status: 'completed', products: [{ quantity: 1 }] }]);
+        .toMatchObject([{ status: 'completed', products: [{ quantity: 1 }], paymentMethod: expect.stringMatching(/^(카드|CARD)$/), paymentCurrency: 'KRW' }]);
     }
     expect((await f.service.snapshot(f.showtimeId, actor)).addons[0]?.available).toBe(1);
   });

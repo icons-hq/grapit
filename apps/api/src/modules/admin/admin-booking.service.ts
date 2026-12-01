@@ -1199,7 +1199,7 @@ function adminRefundResultMessage(
         ? '이미 실패로 기록된 환불입니다. 결제사 취소 내역을 확인해 수동으로 처리해주세요'
         : '환불에 실패했습니다. 결제사 취소 내역을 확인해 수동으로 처리해주세요';
     case 'processing':
-      if (response.refundTimeline?.operatorReview) return '가상계좌 부분환불 요청을 접수했습니다. 운영자 확인을 기다리고 있습니다.';
+      if (response.refundTimeline?.operatorReview) return '가상계좌 부분환불 요청을 접수했습니다. 시스템이 재개 조건을 대조합니다. 자동으로 확인할 수 없는 거래는 운영자 검토가 필요합니다.';
       if (!response.refundTimeline) {
         return '환불 상태를 확인하지 못했습니다. 예매 상세에서 환불 상태를 확인해주세요';
       }

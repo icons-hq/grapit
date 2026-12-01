@@ -14,6 +14,7 @@ export const PG_BOSS_JOB_NAMES = {
   refundCancelRetry: 'refund-cancel-retry',
   qrTicketEmailResend: 'qr-ticket-email-resend',
   escrowDelivery: 'toss-escrow-delivery',
+  escrowRefundReview: 'toss-escrow-refund-review',
 } as const;
 
 export const PG_BOSS_QUEUE_NAMES = Object.values(PG_BOSS_JOB_NAMES);

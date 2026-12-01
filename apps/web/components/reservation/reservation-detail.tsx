@@ -22,7 +22,7 @@ import { getCheckoutCopy, getCheckoutMethodLabel } from '@/lib/booking/checkout-
 import { getWalletRecoveryCopy } from '@grabit/shared';
 import { PaymentRecoveryPanel } from '@/components/booking/payment-recovery-panel';
 import { ReservationAmountBreakdown } from '@/components/reservation/reservation-amount-breakdown';
-import { formatPaymentMethodLabel, isCardPaymentMethod } from '@/lib/booking/payment-method-label';
+import { formatPaymentMethodLabel, refundPostingNotice } from '@/lib/booking/payment-method-label';
 import { ProviderChargeAmount } from '@/components/booking/provider-charge-amount';
 import { RefundTimeline } from '@/components/reservation/refund-timeline';
 import { refundAccountAction } from '@/lib/booking/refund-account-copy';
@@ -416,6 +416,22 @@ function hasCancellationInProgress(reservation: ReservationDetailType): boolean 
     reservation.ticketItems.some((ticketItem) => ticketItem.status === 'CANCELLATION_PENDING');
 }
 
+function recordedRefundTotal(items: TicketItem[]): number | null {
+  if (!items.length) return null;
+  let total = 0;
+  for (const item of items) {
+    if (!item.cancellation) return null;
+    total += item.cancellation.refundableAmount;
+  }
+  return total;
+}
+
+function isTicketRefundComplete(reservation: ReservationDetailType): boolean {
+  if (reservation.refundTimeline) return reservation.refundTimeline.currentState === 'COMPLETED';
+  return reservation.status === 'CANCELLED' &&
+    ['CANCELED', 'PARTIAL_CANCELED'].includes(reservation.paymentInfo?.status ?? '');
+}
+
 function getProgressGuidance(
   reservation: ReservationDetailType,
   paymentDeadlineAt: string | null | undefined,
@@ -425,10 +441,12 @@ function getProgressGuidance(
 ): ProgressGuidance | null {
   const progress = copy.progress;
 
+  // These cases have their own receipt and follow-up instructions.
+  const timeline = reservation.refundTimeline;
+  if (timeline?.currentState === 'FAILED' || timeline?.operatorReview || timeline?.accountCorrection) return null;
   if (reservation.status === 'CANCELLED') {
-    // The consolidated receipt lists each pending or failed payment and its current status.
     if (reservation.addonRefundReceipts?.length) return null;
-    if (!reservation.refundTimeline && !reservation.paidAt && !reservation.paymentInfo?.paidAt) return null;
+    if (!reservation.refundTimeline && !isTicketRefundComplete(reservation)) return null;
     if (hasCancellationInProgress(reservation)) {
       return {
         kind: 'cancel-processing',
@@ -607,40 +625,36 @@ export function ReservationDetailView({
   const isDeadlinePassed = Date.parse(reservation.cancelDeadline) < nowMs;
   const canCancel = reservation.status === 'CONFIRMED' && !isDeadlinePassed;
   const refundPreviewQuery = useRefundPreview(reservation.id, canCancel && cancelModalOpen && !isCancelling);
+  const refundCopy = getBuyerRefundCopy(benefitLocale);
   const hasSeatLevelTicketItems = hasPersistedTicketItems(reservation);
-  const ticketItemRefundTotal = hasSeatLevelTicketItems
-    ? reservation.ticketItems.filter((item) => item.status === 'CANCELLED').reduce(
-        (total, ticketItem) => total + (ticketItem.cancellation?.refundableAmount ?? 0),
-        0,
-      )
-    : 0;
+  const cancelledItems = reservation.ticketItems.filter((item) => item.status === 'CANCELLED' && !item.isLegacyFallback);
+  const pendingItems = reservation.ticketItems.filter((item) => item.status === 'CANCELLATION_PENDING');
+  const completedItemTotal = recordedRefundTotal(cancelledItems);
   let displayedRefundAmount: number | null;
-  const hasCompletedCancellation = reservation.ticketItems.some((item) => item.status === 'CANCELLED' && item.cancellation);
-  if (hasCompletedCancellation) {
-    displayedRefundAmount = ticketItemRefundTotal;
-  } else if (reservation.ticketItems.some((item) => item.status === 'CANCELLATION_PENDING')) {
-    displayedRefundAmount = reservation.ticketItems.filter((item) => item.status === 'CANCELLATION_PENDING')
-      .reduce((sum, item) => sum + (item.cancellation?.refundableAmount ?? 0), 0);
+  if (reservation.refundTimeline && reservation.ticketRefundAmount != null) {
+    displayedRefundAmount = reservation.ticketRefundAmount;
+  } else if (cancelledItems.length || pendingItems.length) {
+    displayedRefundAmount = recordedRefundTotal([...cancelledItems, ...pendingItems]);
   } else if (reservation.status === 'CONFIRMED') {
     displayedRefundAmount =
       refundPreviewQuery.data?.buyerSummary?.refundableAmount ?? refundPreviewQuery.data?.cancellationQuote?.refundableAmount ?? null;
-  } else if (hasSeatLevelTicketItems && ticketItemRefundTotal > 0) {
-    displayedRefundAmount = ticketItemRefundTotal;
   } else {
-    displayedRefundAmount = reservation.totalAmount;
+    displayedRefundAmount = reservation.ticketRefundAmount ?? null;
   }
   const showRefundQuoteIntentCopy =
-    reservation.status === 'CONFIRMED' && !hasCompletedCancellation && !cancelModalOpen;
+    reservation.status === 'CONFIRMED' && !cancelledItems.length && !cancelModalOpen;
   const displayedRefundValue =
     displayedRefundAmount !== null
       ? formatPrice(displayedRefundAmount, locale)
-      : showRefundQuoteIntentCopy
-        ? copy.cancel.quoteAvailableInModal
-        : refundPreviewQuery.isLoading
-          ? copy.cancel.quoteLoading
-          : refundPreviewQuery.isError
-            ? copy.cancel.quoteError
-            : copy.cancel.quoteUnavailable;
+      : reservation.status === 'CANCELLED' || reservation.refundTimeline
+        ? refundCopy.checking
+        : showRefundQuoteIntentCopy
+          ? copy.cancel.quoteAvailableInModal
+          : refundPreviewQuery.isLoading
+            ? copy.cancel.quoteLoading
+            : refundPreviewQuery.isError
+              ? copy.cancel.quoteError
+              : copy.cancel.quoteUnavailable;
   const displayedRefundValueClassName =
     displayedRefundAmount !== null
       ? undefined
@@ -667,26 +681,29 @@ export function ReservationDetailView({
     progressGuidance?.kind === 'payment-pending' &&
     Boolean(onResumePayment);
   const receipts = reservation.status === 'CANCELLED' || reservation.refundTimeline ? reservation.addonRefundReceipts ?? [] : [];
+  const ticketRefundCompleted = isTicketRefundComplete(reservation);
   const showRefundPreview =
     reservation.status === 'CONFIRMED' ||
-    Boolean(reservation.refundTimeline) || receipts.length > 0;
-  const refundCopy = getBuyerRefundCopy(benefitLocale);
+    Boolean(reservation.refundTimeline) || ticketRefundCompleted || receipts.length > 0;
   const addonCopy = getTicketAddonCopy(benefitLocale);
-  const ticketRefundCompleted = reservation.refundTimeline?.currentState === 'COMPLETED' ||
-    (!reservation.refundTimeline && reservation.status === 'CANCELLED' && ['CANCELED', 'PARTIAL_CANCELED'].includes(reservation.paymentInfo?.status ?? ''));
   const providerAmountKrw = reservation.refundProviderAmount?.currency === 'KRW' ? reservation.refundProviderAmount.amountMinor : null;
-  const recordedTicketAmount = hasCompletedCancellation ? ticketItemRefundTotal : reservation.ticketRefundAmount;
-  const confirmedTicketAmount = ticketRefundCompleted ? providerAmountKrw ?? recordedTicketAmount ?? null : null;
+  const recordedTicketAmount = reservation.ticketRefundAmount ?? completedItemTotal;
+  // A reservation-level quote covers the seats remaining at that request. The completed
+  // seat records include earlier partial cancellations, even when the provider charged USD.
+  const confirmedTicketAmount = ticketRefundCompleted
+    ? providerAmountKrw ?? completedItemTotal ?? reservation.ticketRefundAmount ?? null
+    : null;
   const ticketMethod = reservation.paymentInfo?.method ?? reservation.paymentMethod ?? savedPaymentMethod?.method;
   const ticketCurrency = reservation.refundProviderAmount?.currency ?? reservation.paymentInfo?.providerChargeQuote?.currency ?? savedPaymentMethod?.currency;
-  const showCardRefundTiming = ticketRefundCompleted && ticketCurrency === 'KRW' && isCardPaymentMethod(ticketMethod) &&
-    (confirmedTicketAmount ?? 0) > 0;
-  const refundTiming = showCardRefundTiming ? copy.cancel.cardRefundTimingNotice : copy.cancel.refundTimingNotice;
+  const ticketPosting = (confirmedTicketAmount ?? 0) > 0 ? refundPostingNotice(ticketMethod, ticketCurrency, copy.cancel) : null;
+  const refundTiming = ticketPosting ?? copy.cancel.refundTimingNotice;
   const allRefundsCompleted = ticketRefundCompleted &&
     receipts.every(receipt => receipt.status === 'completed');
-  const receiptTotal = receipts.length && reservation.ticketRefundAmount != null && receipts.every(r => r.refundableAmount !== null)
-    ? receipts.reduce((sum, r) => sum + r.refundableAmount!, reservation.ticketRefundAmount) : null;
-  const receiptBadge = receipts.some(r => r.accountCorrectionReservationId) ? refundAccountAction(locale)
+  const ticketReceiptAmount = confirmedTicketAmount ?? reservation.refundTimeline?.accountCorrection?.refundableAmount ??
+    reservation.refundTimeline?.operatorReview?.refundableAmount ?? recordedTicketAmount;
+  const receiptTotal = receipts.length && ticketReceiptAmount != null && receipts.every(r => r.refundableAmount !== null)
+    ? receipts.reduce((sum, r) => sum + r.refundableAmount!, ticketReceiptAmount) : null;
+  const receiptBadge = accountRequired || receipts.some(r => r.accountCorrectionReservationId) ? refundAccountAction(locale)
     : reservation.refundTimeline?.currentState === 'FAILED' || receipts.some(r => r.status === 'failed')
     ? addonCopy.failed : allRefundsCompleted ? completedRefundLabel(benefitLocale, receiptTotal) : addonCopy.refunding;
   const showRefundTimeline = Boolean(reservation.refundTimeline);
@@ -1050,20 +1067,30 @@ export function ReservationDetailView({
                 {receiptTotal !== null && <InfoRow label={allRefundsCompleted ? refundCopy.confirmedTotal : refundCopy.total}
                   value={formatPrice(receiptTotal, locale)} />}
                 <InfoRow label={refundCopy.ticket} value={[
-                  reservation.ticketRefundAmount == null ? null : formatPrice(reservation.ticketRefundAmount, locale),
+                  ticketReceiptAmount == null ? null : formatPrice(ticketReceiptAmount, locale),
                   reservation.refundProviderAmount?.currency === 'USD' ? `USD ${reservation.refundProviderAmount.amountDecimal}` : null,
-                  ticketRefundCompleted ? completedRefundLabel(benefitLocale, reservation.ticketRefundAmount) :
+                  accountRequired ? refundAccountAction(locale) : ticketRefundCompleted ? completedRefundLabel(benefitLocale, ticketReceiptAmount) :
+                    reservation.refundTimeline?.operatorReview ? cancellationCopy.reviewTitle :
                     reservation.refundTimeline?.currentState === 'FAILED' ? addonCopy.failed : addonCopy.refunding,
                 ].filter(Boolean).join(' · ')} />
-                {receipts.map(receipt => <div key={receipt.reservationNumber} className="border-t pt-2 text-sm">
-                  <p className="font-medium">{refundProductLabel(receipt.products, benefitLocale)}</p>
-                  <p className="text-gray-600">{receipt.reservationNumber} · {receipt.status === 'completed' ? completedRefundLabel(benefitLocale, receipt.refundableAmount) :
-                    receipt.accountCorrectionReservationId ? refundAccountAction(locale) : receipt.status === 'failed' ? addonCopy.failed : addonCopy.refunding}
-                    {receipt.refundableAmount !== null && ` · ${formatPrice(receipt.refundableAmount, locale)}`}
-                    {receipt.providerRefund?.currency === 'USD' && ` · USD ${receipt.providerRefund.amountDecimal}`}</p>
-                  {receipt.accountCorrectionReservationId && <Link className="font-medium text-primary underline" href={getLocalizedPathname(
-                    '/mypage/reservations/' + receipt.accountCorrectionReservationId, locale)}>{refundAccountAction(locale)}</Link>}
-                </div>)}
+                {ticketPosting && <p className="text-sm text-gray-700">{ticketPosting}</p>}
+                {receipts.map(receipt => {
+                  const posting = receipt.status === 'completed' && (receipt.refundableAmount ?? 0) > 0
+                    ? refundPostingNotice(receipt.paymentMethod, receipt.providerRefund?.currency ?? receipt.paymentCurrency, copy.cancel)
+                    : null;
+                  return (
+                    <div key={receipt.reservationNumber} className="border-t pt-2 text-sm">
+                      <p className="font-medium">{refundProductLabel(receipt.products, benefitLocale)}</p>
+                      <p className="text-gray-600">{receipt.reservationNumber} · {receipt.status === 'completed' ? completedRefundLabel(benefitLocale, receipt.refundableAmount) :
+                        receipt.accountCorrectionReservationId ? refundAccountAction(locale) : receipt.status === 'failed' ? addonCopy.failed : addonCopy.refunding}
+                        {receipt.refundableAmount !== null && ` · ${formatPrice(receipt.refundableAmount, locale)}`}
+                        {receipt.providerRefund?.currency === 'USD' && ` · USD ${receipt.providerRefund.amountDecimal}`}</p>
+                      {posting && <p className="mt-1 text-gray-700">{posting}</p>}
+                      {receipt.accountCorrectionReservationId && <Link className="font-medium text-primary underline" href={getLocalizedPathname(
+                        '/mypage/reservations/' + receipt.accountCorrectionReservationId, locale)}>{refundAccountAction(locale)}</Link>}
+                    </div>
+                  );
+                })}
               </div> : <InfoRow
                 label={confirmedTicketAmount !== null ? refundCopy.confirmedTotal : copy.cancel.refundAmount}
                 value={confirmedTicketAmount !== null ? formatPrice(confirmedTicketAmount, locale) : displayedRefundValue}
@@ -1089,7 +1116,7 @@ export function ReservationDetailView({
             </div>
 
             <div className="space-y-2 rounded-xl border border-[#E5D9FF] bg-white/85 p-4">
-              {(receipts.length > 0 || !ticketRefundCompleted) && <p className="text-sm text-gray-700">{refundTiming}</p>}
+              {!receipts.length && !ticketRefundCompleted && <p className="text-sm text-gray-700">{refundTiming}</p>}
               <p className="text-sm text-gray-700">{copy.cancel.delayedReopenNotice}</p>
             </div>
           </CardContent>

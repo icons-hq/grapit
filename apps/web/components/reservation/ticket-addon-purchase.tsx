@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import type { BookingAddonChoice, ReservationDetail, SupportedLocale, TicketAddonOptions } from '@grabit/shared';
 import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
@@ -10,15 +10,22 @@ import { Button } from '@/components/ui/button';
 import { getVisibleCopy } from '@/lib/i18n/visible-copy';
 import { apiClient } from '@/lib/api-client';
 import { completedRefundLabel, getTicketAddonCopy } from '@/lib/booking/ticket-addon-copy';
+import { useServerTimeReached } from '@/hooks/use-server-clock';
 import { useBookingStore } from '@/stores/use-booking-store';
 import { useAuthStore } from '@/stores/use-auth-store';
 
 type Props = { reservation: ReservationDetail; ticketId: string; locale: SupportedLocale; canBuy: boolean };
 
 export function TicketAddonPurchase(props: Props) {
-  const [open, setOpen] = useState(false);
+  const requested = useSearchParams()?.get('addonTicket') === props.ticketId;
+  const sectionRef = useRef<HTMLElement>(null);
+  const [expanded, setOpen] = useState<boolean | null>(null);
+  const open = expanded ?? requested;
+  useEffect(() => {
+    if (requested) sectionRef.current?.scrollIntoView({ block: 'start' });
+  }, [requested]);
   const copy = getTicketAddonCopy(props.locale);
-  return <section className="mt-4 border-t pt-4">
+  return <section ref={sectionRef} className="mt-4 scroll-mt-20 border-t pt-4">
     <Button type="button" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
       {props.canBuy ? copy.title : copy.history}
     </Button>
@@ -36,13 +43,18 @@ function TicketAddonSelection({ reservation, ticketId, locale, canBuy }: Props) 
     queryFn: () => apiClient.get<TicketAddonOptions>(`/api/v1/ticket-items/${ticketId}/addons`, { showErrorToast: false }),
     staleTime: 0, refetchOnWindowFocus: true, refetchInterval: 5000, retry: false,
   });
+  const retryDeadline = Math.min(...(data?.offers ?? []).flatMap(offer => offer.retryUntil ? [Date.parse(offer.retryUntil)] : []));
+  const retryExpired = useServerTimeReached(Number.isFinite(retryDeadline) ? retryDeadline : null);
+  useEffect(() => {
+    if (retryExpired) void refetch();
+  }, [retryExpired, refetch]);
   if (isError) return <Button variant="ghost" onClick={() => void refetch()}>{copy.retry}</Button>;
-  if (!data) return <p className="mt-3 text-sm" role="status">{copy.loading}</p>;
+  if (!data || retryExpired) return <p className="mt-3 text-sm" role="status">{copy.loading}</p>;
   const money = (value: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: 'KRW', maximumFractionDigits: 0 }).format(value);
   const checkout = getLocalizedPathname(`/booking/${reservation.performanceId}/confirm`, locale);
   const pending = data.orders.find(order => order.status === 'PENDING_PAYMENT');
   const offers = canBuy ? data.offers.filter(offer => offer.remainingUnits.length > 0) : [];
-  const selected: BookingAddonChoice[] = offers.flatMap(offer => offer.remainingUnits.slice(0, Math.min(offer.available, quantities[offer.id] ?? 0)).map(unitIndex => ({
+  const selected: BookingAddonChoice[] = offers.flatMap(offer => offer.remainingUnits.slice(0, Math.min(offer.available, quantities[offer.id] ?? offer.retryHeldUnits ?? 0)).map(unitIndex => ({
     addonId: offer.id, seatKey: data.seatKey, unitIndex, price: offer.price, displayCopy: offer.displayCopy,
     // Selection on this screen does not hold inventory. Prepare returns the actual order deadline.
     expiresAt: reservation.showDateTime,
@@ -62,9 +74,14 @@ function TicketAddonSelection({ reservation, ticketId, locale, canBuy }: Props) 
             const limit = Math.min(offer.available, offer.remainingUnits.length);
             const name = (offer.displayCopy[locale] ?? offer.displayCopy.en).name;
             return <label key={offer.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
-              <span><strong>{name}</strong><span className="block text-muted-foreground">{money(offer.price)}{limit === 0 && <> · {getVisibleCopy(locale).bookingAddons.unavailable}</>}</span></span>
+              <span><strong>{name}</strong><span className="block text-muted-foreground">{money(offer.price)}{limit === 0 && <> · {getVisibleCopy(locale).bookingAddons.unavailable}</>}</span>
+                {offer.retryUntil && (offer.retryHeldUnits ?? 0) > 0 && <span className="block text-primary">
+                  {copy.retryHeld.replace('{quantity}', String(offer.retryHeldUnits)).replace('{until}',
+                    new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(offer.retryUntil)))}
+                </span>}
+              </span>
               <select aria-label={`${name} · ${copy.qty}`} disabled={limit === 0} className="rounded border bg-background p-2"
-                value={Math.min(limit, quantities[offer.id] ?? 0)} onChange={e => setQuantities({ ...quantities, [offer.id]: Number(e.target.value) })}>
+                value={Math.min(limit, quantities[offer.id] ?? offer.retryHeldUnits ?? 0)} onChange={e => setQuantities({ ...quantities, [offer.id]: Number(e.target.value) })}>
                 {Array.from({ length: limit + 1 }, (_, n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </label>;

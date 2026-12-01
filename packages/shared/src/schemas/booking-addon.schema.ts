@@ -60,6 +60,8 @@ export interface TicketAddonOffer {
   price: number;
   remainingUnits: number[];
   available: number;
+  retryHeldUnits?: number;
+  retryUntil?: string | null;
 }
 export interface TicketAddonOrder {
   orderId: string;

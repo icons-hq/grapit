@@ -7,7 +7,7 @@ import { DRIZZLE, type DrizzleDB } from '../../database/drizzle.provider.js';
 import { payments, reservations, supportMessages, supportThreads, users } from '../../database/schema/index.js';
 import { EmailService } from '../auth/email/email.service.js';
 import { PaymentService } from './payment.service.js';
-import { asyncWalletCheckout, BUYER_CLOSED_MISSING_WALLET, canCloseMissingWallet, walletRecoveryState } from './wallet-recovery-state.js';
+import { asyncWalletCheckout, buyerClosedWalletReason, canCloseMissingWallet, walletRecoveryState } from './wallet-recovery-state.js';
 
 type WalletNotice = WalletRecoveryState | 'review_opened' | 'rebook_available';
 const MINUTE = 60_000;
@@ -97,7 +97,7 @@ export class WalletRecoveryService {
           where ${asyncWalletCheckout} and reservations.toss_order_id is not null and ${nextCheck} <= now()
             and ((reservations.status = 'PENDING_PAYMENT' and (payments.id is null or payments.status in ('READY','IN_PROGRESS')
               or (payments.status = 'DONE' and payments.async_status <> 'cancel_pending')))
-              or (reservations.status = 'CANCELLED' and reservations.cancel_reason = ${BUYER_CLOSED_MISSING_WALLET}
+              or (reservations.status = 'CANCELLED' and ${buyerClosedWalletReason}
                 and reservations.wallet_next_check_at is not null and (payments.id is null
                   or payments.status in ('READY','IN_PROGRESS','ABORTED','EXPIRED')
                   or (payments.async_status = 'cancel_pending' and payments.provider_metadata#>>'{asyncDoneCompensation,state}' = 'attention'))))
