@@ -99,6 +99,7 @@ export class WalletRecoveryService {
               or (payments.status = 'DONE' and payments.async_status <> 'cancel_pending')))
               or (reservations.status = 'CANCELLED' and reservations.cancel_reason = ${BUYER_CLOSED_MISSING_WALLET}
                 and reservations.wallet_next_check_at is not null and (payments.id is null
+                  or payments.status in ('READY','IN_PROGRESS','ABORTED','EXPIRED')
                   or (payments.async_status = 'cancel_pending' and payments.provider_metadata#>>'{asyncDoneCompensation,state}' = 'attention'))))
           order by ${nextCheck}, reservations.id limit 2 for update of reservations skip locked
         )

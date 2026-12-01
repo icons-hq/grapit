@@ -57,6 +57,17 @@ describe('owner-scoped manual payment status check', () => {
     expect(reconcile).toHaveBeenCalledWith({ ...request, paymentKey: 'expired-wallet-key' });
     expect(toss.queryTransactions).not.toHaveBeenCalled();
   });
+  it('reconciles a transaction on the next page even when the order lookup returns a real 404', async () => {
+    const { service, toss, reconcile, db } = setup({}, null);
+    toss.queryPaymentByOrderId.mockRejectedValue(new TossPaymentError('NOT_FOUND_PAYMENT', 'missing', 404));
+    toss.queryTransactions.mockResolvedValueOnce(Array.from({ length: 5000 }, (_, i) => ({
+      orderId: 'another-order', paymentKey: 'other', transactionKey: `cursor-${i}` })))
+      .mockResolvedValueOnce([{ orderId: 'order', paymentKey: 'paid-key', transactionKey: 'next' }]);
+    expect(await service.checkPaymentStatus(request)).toEqual({ outcome: 'checked' });
+    expect(toss.queryTransactions).toHaveBeenNthCalledWith(2, expect.objectContaining({ startingAfter: 'cursor-4999' }));
+    expect(reconcile).toHaveBeenCalledWith({ ...request, paymentKey: 'paid-key' });
+    expect(db.update).not.toHaveBeenCalled();
+  });
   it.each(['NOT_FOUND_PAYMENT', 'NOT_FOUND_MERCHANT', 'TIMEOUT'])('keeps an old handoff blocked when lookup fails with %s', async (code) => {
     const { service, toss, reconcile, release, db } = setup({}, null);
     toss.queryTransactions.mockRejectedValue({ code });

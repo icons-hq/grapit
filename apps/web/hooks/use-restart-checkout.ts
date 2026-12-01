@@ -39,6 +39,7 @@ export function useRestartCheckout(options: {
       if (useAuthStore.getState().user?.id !== buyerId) return false;
       if (reservation.addonParentReservationId) {
         useBookingStore.getState().clearBooking();
+        void queryClient.invalidateQueries({ queryKey: ['reservations'] });
         void queryClient.invalidateQueries({ queryKey: ['ticket-addons', buyerId, reservation.addonTicketItemId] });
         options.beforeNavigate?.();
         router.replace(getLocalizedPathname(`/mypage/reservations/${reservation.addonParentReservationId}`, locale));

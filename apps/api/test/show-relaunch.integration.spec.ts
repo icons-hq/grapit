@@ -1334,6 +1334,17 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
       await qr.ensureIssuedTicketsForReservation({ reservationId: otherTicket.reservationId, paymentId: otherTicket.paymentId });
     }
     toss.queryPaymentByOrderId.mockResolvedValue(approved);
+    if (kind === 'addon') {
+      for (let retry = 0; retry < 2; retry++) {
+        toss.queryPayment.mockRejectedValueOnce(new Error('Payment record found, verification temporarily unavailable'));
+        await db.update(reservations).set({ walletNextCheckAt: due }).where(eq(reservations.id, r.id));
+        await worker.sweep();
+      }
+      const cases = await db.select().from(schema.supportThreads).where(eq(schema.supportThreads.reservationId, r.id));
+      expect(cases).toHaveLength(1);
+      expect(cases[0]).toMatchObject({ priority: 'urgent', messageCount: 1 });
+      expect(toss.cancelPayment).not.toHaveBeenCalled();
+    }
     await db.update(reservations).set({ walletNextCheckAt: due }).where(eq(reservations.id, r.id));
     await worker.sweep();
     if (kind === 'addon') {
