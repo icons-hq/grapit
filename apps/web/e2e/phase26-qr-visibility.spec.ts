@@ -328,6 +328,30 @@ test.describe('phase26 QR visibility', () => {
     await expect(page.locator('[data-analytics-private]').filter({ hasText: '환불계좌 확인이 필요합니다' })).toContainText('80,000');
   });
 
+  test('opens the buyer-device coupon at Korean midnight while the booking is already open', async ({ page }) => {
+    await enableBooking(page);
+    await mockAuthenticatedSession(page);
+    await page.clock.install({ time: new Date('2027-02-12T14:59:50Z') });
+    const detail = createReservationDetail();
+    const right = { id: '00000000-0000-4000-8000-000000000268', showtimeId: detail.ticketItems[0]!.showtimeId,
+      ticketItemId: detail.ticketItems[0]!.id, benefitIdentity: 'paid-hi-touch', kind: 'paid', state: 'active',
+      displayCopy: Object.fromEntries(['ko', 'en', 'th', 'zh-CN'].map(loc => [loc, { name: '하이터치', description: '' }])) };
+    await page.route(/\/api\/v1\/reservations\/phase26-qr-reservation(?:\?.*)?$/, route => route.fulfill({
+      json: { ...detail, showDateTime: '2027-02-13T06:00:00Z', refundTimeline: null,
+        ticketItems: detail.ticketItems.map(item => ({ ...item, benefitEntitlements: [right] })) },
+    }));
+    await page.goto('/mypage/reservations/phase26-qr-reservation');
+    const notice = page.getByText(/공연 당일 0시/);
+    await expect(notice).toBeVisible();
+    const coupon = page.getByTestId('benefit-coupon-' + right.id);
+    await expect(coupon.getByText('미사용')).toBeVisible();
+    await expect(coupon.getByRole('button')).toHaveCount(0);
+    await page.clock.fastForward(11000);
+    await expect(coupon.getByRole('button', { name: /현장 사용/ })).toBeVisible();
+    await coupon.getByRole('button', { name: /현장 사용/ }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('현장 직원만 눌러주세요');
+  });
+
   test('shows one operator review receipt for an escrow refund and keeps the active QR', async ({ page }) => {
     await enableBooking(page);
     await mockAuthenticatedSession(page);

@@ -1001,6 +1001,7 @@ export function ReservationDetailView({
 
                   {card.isTicketItem && (
                     <TicketBenefitCoupons
+                      showDateTime={reservation.showDateTime}
                       reservationId={reservation.id}
                       ticketItemId={card.id}
                       benefits={card.benefitEntitlements}

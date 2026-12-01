@@ -1,3 +1,5 @@
+export * from './benefit-redemption-window';
+
 // Schemas
 export * from './schemas/auth.schema';
 export * from './schemas/user.schema';

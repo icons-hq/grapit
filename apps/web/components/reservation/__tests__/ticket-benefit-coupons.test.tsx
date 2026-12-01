@@ -31,7 +31,7 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>{children}</QueryClientProvider>;
 }
 function show(props: Partial<React.ComponentProps<typeof TicketBenefitCoupons>> = {}) {
-  return render(<TicketBenefitCoupons reservationId="reservation-a" ticketItemId={ticketItemId} benefits={[benefit(), benefit(secondId)]}
+  return render(<TicketBenefitCoupons showDateTime="2025-11-09T09:00:00Z" reservationId="reservation-a" ticketItemId={ticketItemId} benefits={[benefit(), benefit(secondId)]}
     ticketStatus="ACTIVE" token="private-test-token" seatLabel="1층 A-1" locale="ko" {...props} />, { wrapper });
 }
 
@@ -104,7 +104,7 @@ describe('Buyer benefit coupons', () => {
     function LiveTicket() {
       const detail = useReservationDetail('reservation-a');
       const ticket = detail.data?.ticketItems[0];
-      return ticket ? <TicketBenefitCoupons reservationId="reservation-a" ticketItemId={ticketItemId}
+      return ticket ? <TicketBenefitCoupons showDateTime="2025-11-09T09:00:00Z" reservationId="reservation-a" ticketItemId={ticketItemId}
         benefits={ticket.benefitEntitlements} ticketStatus={ticket.status} token={ticket.qrCredential?.token ?? null}
         seatLabel="1층 A-1" locale="ko" /> : <p>Loading ticket</p>;
     }
@@ -141,7 +141,7 @@ describe('Buyer benefit coupons', () => {
     fireEvent.click(screen.getByRole('button', { name: '직원이 확인하고 1개 사용 처리' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '같은 시도의 결과 다시 확인' })).toBeEnabled());
     if (scope === 'account') act(() => useAuthStore.setState({ user: { id: 'buyer-b' } as never, accessToken: 'test-buyer-b' }));
-    rerender(<TicketBenefitCoupons reservationId={scope === 'reservation' ? 'reservation-b' : 'reservation-a'}
+    rerender(<TicketBenefitCoupons showDateTime="2025-11-09T09:00:00Z" reservationId={scope === 'reservation' ? 'reservation-b' : 'reservation-a'}
       ticketItemId={scope === 'ticket' ? 'another-ticket' : ticketItemId}
       benefits={[{ ...benefit(), state: 'redeemed', redeemedAt: '2026-11-09T07:00:00.000Z' }]}
       ticketStatus="ACTIVE" token="another-token" seatLabel="1층 A-1" locale="ko" />);
@@ -175,7 +175,7 @@ describe('Buyer benefit coupons', () => {
   it('shows an already-used warning when a refresh discovers redemption while the confirmation is open', () => {
     const { rerender } = show({ benefits: [benefit()] });
     fireEvent.click(within(screen.getByTestId(`benefit-coupon-${firstId}`)).getByRole('button'));
-    rerender(<TicketBenefitCoupons reservationId="reservation-a" ticketItemId={ticketItemId}
+    rerender(<TicketBenefitCoupons showDateTime="2025-11-09T09:00:00Z" reservationId="reservation-a" ticketItemId={ticketItemId}
       benefits={[{ ...benefit(), state: 'redeemed', redeemedAt: '2026-11-09T06:30:00.000Z' }]}
       ticketStatus="ACTIVE" token="private-test-token" seatLabel="1층 A-1" locale="ko" />);
     const warning = screen.getByRole('alert');
@@ -193,6 +193,14 @@ describe('Buyer benefit coupons', () => {
     show({ ticketStatus });
     expect(screen.getAllByText('하이터치', { exact: false })).toHaveLength(2);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('shows the coupon before the show day without offering a redemption action', () => {
+    show({ showDateTime: '2099-02-13T06:00:00Z' });
+    expect(screen.getAllByText('하이터치', { exact: false })).toHaveLength(2);
+    expect(screen.getByText(/공연 당일 0시/)).toBeVisible();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('supports the same flow for included benefits and disables a missing active credential', () => {

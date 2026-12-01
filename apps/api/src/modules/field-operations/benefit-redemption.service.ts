@@ -10,6 +10,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
+  BENEFIT_NOT_OPEN, buyerBenefitOpensAt,
   ticketBenefitDisplayCopySchema,
   type BenefitEntitlement,
   type BenefitRedemptionOutcome,
@@ -154,11 +155,13 @@ export class BenefitRedemptionService {
     // lock, and its advisory lock keeps another request of this attempt out.
 
     let contractShowtimeId: string;
+    let contractShowtimeAt: string;
     let contractTicketItemId: string;
     let contractTicketStatus: string;
     try {
       const contract = await this.qrTicketService.verifyTicketForScannerContract(input.token, db);
       contractShowtimeId = contract.showtimeId;
+      contractShowtimeAt = contract.showtimeAt;
       contractTicketItemId = contract.ticketItemId;
       contractTicketStatus = contract.ticketStatus;
     } catch (error) {
@@ -229,6 +232,15 @@ export class BenefitRedemptionService {
         rejectionReason: rejectionReasonFor('duplicate'),
       });
       return duplicateResponse(entitlement, priorRedemption);
+    }
+
+    if (context.redemptionChannel === 'buyer_device') {
+      const opensAt = buyerBenefitOpensAt(contractShowtimeAt);
+      if (opensAt === null || redeemedAt.getTime() < opensAt) {
+        // Handover records freeze the event's benefit configuration. A premature request
+        // has not begun a handover and must leave that ledger untouched.
+        return { outcome: 'not_eligible', benefitEntitlement: toBenefitEntitlement(entitlement), rejectionReason: BENEFIT_NOT_OPEN };
+      }
     }
 
     const tx = db;
