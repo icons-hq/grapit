@@ -91,7 +91,7 @@ function EventContextControls() {
     { label: '좌석', path: '/admin/seat-operations', cap: SEAT_OPERATION_CAPABILITIES },
     { label: '특전', path: '/admin/benefits', cap: 'benefits.manage' },
     { label: '입장 현황', path: '/admin/field-monitor', cap: 'field.scan.verify' },
-    { label: '정산', path: '/admin/settlement', cap: 'settlement.export' },
+    { label: '판매·정산', path: '/admin/settlement', cap: 'settlement.export' },
   ];
   return <section aria-label="선택한 공연과 회차" className="admin-panel mb-6 flex flex-col gap-4">
     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(200px,0.65fr)]">

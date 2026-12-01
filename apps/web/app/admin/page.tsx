@@ -81,7 +81,7 @@ export default function AdminDashboardPage() {
             <AdminStatCard icon={Banknote} label="오늘 순매출" value={summary.data.todayNetRevenue} format="currency" description="결제 금액 + 취소 차감액" />
           </>}
       </div>
-      <p className="mt-3 text-xs leading-6 text-muted-foreground">취소 처리 수는 좌석별 취소와 과거 예매·자동 복구 취소 건을 합산합니다. 실제 정산 입금액은 정산 자료에서 확인하세요.</p>
+      <p className="mt-3 text-xs leading-6 text-muted-foreground">취소 처리 수는 좌석별 취소와 과거 예매·자동 복구 취소 건을 합산합니다. 결제사 지급 내역은 판매·정산에서 확인하세요.</p>
     </section>
     <section className="admin-panel" aria-labelledby="revenue-heading">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-4"><div><h2 id="revenue-heading" className="admin-panel-title">매출 추이</h2><p className="admin-panel-description">최근 {period.replace('d', '일')} · 전체 공연</p></div><PeriodFilter value={period} onChange={setPeriod} /></div>

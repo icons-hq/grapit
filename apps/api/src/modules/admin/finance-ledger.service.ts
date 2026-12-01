@@ -1,4 +1,5 @@
-import { BadGatewayException, BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, eq, inArray, lte } from 'drizzle-orm';
 import { financeLedgerQuerySchema, type FinanceAmounts, type FinanceCurrencyTotal, type FinanceLedger,
   type FinanceLedgerQuery, type FinancePaymentRow, type FinanceTicket, type FinanceProviderEvidence, type FinanceProviderRow,
@@ -10,6 +11,7 @@ import { resolvePaymentCancelSecretScope } from '../payment/payment-cancel-polic
 import { AdminAuditService } from './admin-audit.service.js';
 import type { AdminCapabilityBundle } from '@grabit/shared';
 import { financeLedgerCsv } from './finance-ledger-export.js';
+import { addKnown, salesFigures, subtractKnown, summarizeSales } from './finance-sales-report.js';
 
 interface FinanceExportActor {
   actorUserId: string;
@@ -52,6 +54,11 @@ export class FinanceLedgerService {
       await this.audit.write({ ...auditBase, status: 'failed', after: { dataset: request.dataset, query: request.query, providerStatus: ledger.provider.status } }, this.db);
       throw new BadGatewayException('PG 정산 조회가 완료되지 않아 내보낼 수 없습니다. 다시 조회해주세요');
     }
+    const version = request.dataset === 'provider' ? ledger.exportVersions.provider : ledger.exportVersions.sales;
+    if (request.expectedVersion && request.expectedVersion !== version) {
+      await this.audit.write({ ...auditBase, status: 'failed', after: { dataset: request.dataset, query: ledger.query, reason: 'report_changed' } }, this.db);
+      throw new ConflictException('조회 후 내역이 바뀌었습니다. 다시 조회해 금액을 확인한 뒤 내려받아 주세요.');
+    }
     const { csv, rowCount } = financeLedgerCsv(ledger, request.dataset);
     await this.audit.write({ ...auditBase, status: 'success', after: { dataset: request.dataset, query: ledger.query,
       rowCount, generatedAt: ledger.generatedAt, summary: ledger.summary, providerStatus: ledger.provider.status } }, this.db);
@@ -62,9 +69,12 @@ export class FinanceLedgerService {
     const parsed = financeLedgerQuerySchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('조회 기간과 기준을 확인해주세요');
     const query = parsed.data;
-    const cutoff = new Date(query.asOf);
-    if (cutoff.getTime() > Date.now() + 1000) throw new BadRequestException('기준 시각은 현재보다 늦을 수 없습니다');
-    const { sources, items, title } = await this.db.transaction(async (tx) => {
+    const requestedCutoff = Date.parse(query.asOf);
+    if (requestedCutoff > Date.now() + 1000) throw new BadRequestException('기준 시각은 현재보다 늦을 수 없습니다');
+    const cutoff = new Date(query.dateBasis === 'activity'
+      ? Math.min(requestedCutoff, Date.parse(`${query.dateTo}T23:59:59.999+09:00`)) : requestedCutoff);
+    const snapshotQuery = { ...query, asOf: cutoff.toISOString() };
+    const { sources, saleSources, items, title } = await this.db.transaction(async (tx) => {
       const [event] = await tx.select({ title: performances.title }).from(performances).where(eq(performances.id, query.eventId));
       if (!event) throw new NotFoundException('공연을 찾을 수 없습니다');
       if (query.showtimeId) {
@@ -76,16 +86,27 @@ export class FinanceLedgerService {
         .from(payments).innerJoin(reservations, eq(payments.reservationId, reservations.id))
         .innerJoin(showtimes, eq(reservations.showtimeId, showtimes.id)).leftJoin(refunds, eq(refunds.paymentId, payments.id))
         .where(and(eq(showtimes.performanceId, query.eventId), query.showtimeId ? eq(showtimes.id, query.showtimeId) : undefined,
-          lte(payments.paidAt, cutoff))).orderBy(asc(payments.paidAt), asc(payments.id));
-      const items = sources.length ? await tx.select().from(ticketItems)
-        .where(inArray(ticketItems.paymentId, sources.map(({ payment }) => payment.id))).orderBy(asc(ticketItems.seatKey)) : [];
-      return { sources, items, title: event.title };
+          lte(payments.paidAt, query.includeProvider === 'true' ? new Date(requestedCutoff) : cutoff))).orderBy(asc(payments.paidAt), asc(payments.id));
+      // The provider's sold/payout date can precede the locally recorded approval.
+      const saleSources = sources.filter(({ payment }) => payment.paidAt && payment.paidAt <= cutoff);
+      const items = saleSources.length ? await tx.select().from(ticketItems)
+        .where(inArray(ticketItems.paymentId, saleSources.map(({ payment }) => payment.id))).orderBy(asc(ticketItems.seatKey), asc(ticketItems.id)) : [];
+      return { sources, saleSources, items, title: event.title };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
     const byPayment = new Map<string, Item[]>();
-    for (const item of items) byPayment.set(item.paymentId, [...(byPayment.get(item.paymentId) ?? []), item]);
-    const rows = sources.map((source) => describePayment(source, byPayment.get(source.payment.id) ?? [], query))
-      .filter((row) => query.dateBasis === 'paid_at' ? within(row.paidAt, query)
-        : within(row.cancelledAt, query) || within(row.addonRefundRequestedAt ?? null, query) || row.tickets.some((item) => item.state === 'unknown' || within(item.completedAt ?? item.requestedAt, query)));
+    for (const item of items) {
+      const group = byPayment.get(item.paymentId);
+      if (group) group.push(item);
+      else byPayment.set(item.paymentId, [item]);
+    }
+    const rows = saleSources.map((source) => describePayment(source, byPayment.get(source.payment.id) ?? [], snapshotQuery))
+      .filter((row) => {
+        if (query.dateBasis === 'paid_at') return within(row.paidAt, query);
+        if (query.dateBasis === 'cancelled_at') return within(row.cancelledAt, query) || within(row.addonRefundRequestedAt ?? null, query)
+          || row.tickets.some((item) => item.state === 'unknown' || within(item.completedAt ?? item.requestedAt, query));
+        // Carry-in payments are needed to reconcile opening and closing balances, even on a quiet day.
+        return true;
+      });
     const summary = { ...emptyAmounts(), paymentCount: rows.length, unknownPaymentCount: rows.filter((row) => row.warnings.length).length };
     const currencies = new Map<string, FinanceCurrencyTotal>();
     for (const row of rows) {
@@ -103,7 +124,10 @@ export class FinanceLedgerService {
     }
     const provider = query.includeProvider === 'true' ? await this.readProvider(query, sources)
       : { status: 'not_queried' as const, observedAt: null, dateBasis: query.providerDateBasis, rows: [], scopes: [] };
-    return { query, generatedAt: new Date().toISOString(), timezone: 'Asia/Seoul', performanceTitle: title, summary,
+    // Retrieval timestamps change on every export. Compare the scoped evidence itself.
+    const fingerprint = (data: unknown) => createHash('sha256').update(JSON.stringify([title, query, data])).digest('hex');
+    const exportVersions = { sales: fingerprint(rows), provider: fingerprint([provider.status, provider.scopes, provider.rows]) };
+    return { query, generatedAt: new Date().toISOString(), timezone: 'Asia/Seoul', performanceTitle: title, summary, sales: summarizeSales(rows, cutoff.toISOString()), exportVersions,
       currencies: [...currencies.values()].sort((a, b) => a.currency.localeCompare(b.currency)), rows,
       provider,
       bankEvidence: 'unverified', closingStatus: 'not_closed', warnings: [...new Set(rows.flatMap((row) => row.warnings))] };
@@ -145,6 +169,7 @@ export class FinanceLedgerService {
       }
     }
     const failed = scopes.filter((scope) => scope.status === 'failed').length;
+    rows.sort((a, b) => a.soldDate.localeCompare(b.soldDate) || (a.transactionKey ?? '').localeCompare(b.transactionKey ?? ''));
     return { dateBasis: query.providerDateBasis, observedAt: new Date().toISOString(), rows, scopes,
       status: failed ? failed === scopes.length ? 'failed' : 'partial' : rows.length ? 'ready' : 'empty' };
   }
@@ -180,7 +205,7 @@ function dateChunks(from: string, to: string, asOf: string): Array<[string, stri
 
 function emptyAmounts(): FinanceAmounts {
   return { originalOrderKrw: 0, confirmedPaymentKrw: 0, confirmedRefundKrw: 0, pendingRefundKrw: 0, remainingTicketKrw: 0,
-    retainedCancellationFeeKrw: 0, retainedServiceFeeKrw: 0, periodApprovedKrw: 0, periodRefundKrw: 0 };
+    pendingExcludedKrw: 0, expiredTicketKrw: 0, retainedCancellationFeeKrw: 0, retainedServiceFeeKrw: 0, periodApprovedKrw: 0, periodRefundKrw: 0 };
 }
 
 function describePayment(source: PaymentSource, items: Item[], query: FinanceLedgerQuery): FinancePaymentRow {
@@ -228,15 +253,22 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     warnings.push('원 주문액과 저장된 원 결제액이 다르거나 원화 결제 근거가 없습니다. 원본 승인 자료를 대조하세요.');
   const amounts = { ...emptyAmounts(), originalOrderKrw: reservation.totalAmount, confirmedPaymentKrw,
     periodApprovedKrw: within(payment.paidAt!.toISOString(), query) ? confirmedPaymentKrw : 0 };
+  let priorRefundKrw: number | null = 0;
   for (const item of tickets) {
-    if (item.state === 'active') amounts.remainingTicketKrw = addKnown(amounts.remainingTicketKrw, item.priceKrw + (item.addonKrw ?? 0) + item.serviceFeeKrw);
-    if (item.state === 'cancellation_pending') amounts.pendingRefundKrw = addKnown(amounts.pendingRefundKrw, item.refundKrw);
+    const ticketTotal = item.priceKrw + (item.addonKrw ?? 0) + item.serviceFeeKrw;
+    if (item.state === 'active') amounts.remainingTicketKrw = addKnown(amounts.remainingTicketKrw, ticketTotal);
+    if (item.state === 'expired') amounts.expiredTicketKrw = addKnown(amounts.expiredTicketKrw, ticketTotal);
+    if (item.state === 'cancellation_pending') {
+      amounts.pendingRefundKrw = addKnown(amounts.pendingRefundKrw, item.refundKrw);
+      amounts.pendingExcludedKrw = addKnown(amounts.pendingExcludedKrw, subtractKnown(ticketTotal, item.refundKrw));
+    }
     if (item.state === 'cancelled') {
       amounts.confirmedRefundKrw = addKnown(amounts.confirmedRefundKrw, item.refundKrw);
       amounts.retainedCancellationFeeKrw = addKnown(amounts.retainedCancellationFeeKrw, item.cancellationFeeKrw);
       amounts.retainedServiceFeeKrw = addKnown(amounts.retainedServiceFeeKrw,
         item.serviceFeeRefundKrw === null ? null : item.serviceFeeKrw - item.serviceFeeRefundKrw);
       if (within(item.completedAt, query)) amounts.periodRefundKrw = addKnown(amounts.periodRefundKrw, item.refundKrw);
+      else priorRefundKrw = addKnown(priorRefundKrw, item.refundKrw);
     }
   }
   const domestic = payment.currency === 'KRW' && payment.provider !== 'PAYPAL' && resolvePaymentCancelSecretScope(payment) === 'default';
@@ -245,6 +277,8 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
   const chargeMinor = chargeCurrency ? payment.providerChargeAmountMinor ?? (domestic && chargeCurrency === 'KRW' ? payment.amount : null) : null;
   let confirmedCancelMinor: number | null = 0;
   let pendingCancelMinor: number | null = 0;
+  let periodCancelMinor: number | null = 0;
+  let priorCancelMinor: number | null = 0;
   const commands = new Set<string>();
   for (const { item, ticket, command, full } of snapshots) {
     if (ticket.state !== 'cancelled' && ticket.state !== 'cancellation_pending') continue;
@@ -264,8 +298,11 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
       } else if (chargeCurrency === 'KRW') amount = snapshots.filter((entry) => entry.full === full)
         .reduce<number | null>((sum, entry) => addKnown(sum, entry.ticket.refundKrw), 0);
     } else if (domestic && chargeCurrency === 'KRW') amount = item.refundableAmount;
-    if (ticket.state === 'cancelled') confirmedCancelMinor = addKnown(confirmedCancelMinor, amount);
-    else pendingCancelMinor = addKnown(pendingCancelMinor, amount);
+    if (ticket.state === 'cancelled') {
+      confirmedCancelMinor = addKnown(confirmedCancelMinor, amount);
+      if (within(ticket.completedAt, query)) periodCancelMinor = addKnown(periodCancelMinor, amount);
+      else priorCancelMinor = addKnown(priorCancelMinor, amount);
+    } else pendingCancelMinor = addKnown(pendingCancelMinor, amount);
   }
   const holderPayment = Boolean(reservation.addonTicketItemId);
   const addonRefund = holderPayment && attempt && !before(attempt.restoredAt, cutoff) ? attempt : null;
@@ -276,30 +313,52 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     const fee = addonRefund?.cancellationQuote.cancellationFeeTotal;
     const refunded = typeof amount === 'number' ? amount : completed && payment.status === 'CANCELED' ? confirmedPaymentKrw : null;
     const providerAmount = addonRefund?.providerRefund.amountMinor;
-    const refundedMinor = typeof providerAmount === 'number' ? providerAmount
+    const refundedMinor = typeof providerAmount === 'number' && addonRefund?.providerRefund.currency === chargeCurrency ? providerAmount
       : completed && payment.status === 'CANCELED' ? chargeMinor : null;
     amounts.remainingTicketKrw = completed || addonRefund ? 0 : confirmedPaymentKrw;
     amounts.pendingRefundKrw = !completed && addonRefund ? refunded : 0;
+    amounts.pendingExcludedKrw = !completed && addonRefund ? subtractKnown(confirmedPaymentKrw, refunded) : 0;
     amounts.confirmedRefundKrw = completed ? refunded : 0;
     amounts.retainedCancellationFeeKrw = completed ? typeof fee === 'number' ? fee : refunded === confirmedPaymentKrw ? 0 : null : 0;
-    amounts.periodRefundKrw = completed && within(addonRefund?.completedAt ?? cancelledAt ?? null, query) ? refunded : 0;
+    const completedInPeriod = completed && within(addonRefund?.completedAt ?? cancelledAt ?? null, query);
+    amounts.periodRefundKrw = completedInPeriod ? refunded : 0;
+    priorRefundKrw = completed && !completedInPeriod ? refunded : 0;
+    periodCancelMinor = completedInPeriod ? refundedMinor : 0;
+    priorCancelMinor = completed && !completedInPeriod ? refundedMinor : 0;
     confirmedCancelMinor = completed ? refundedMinor : 0;
     pendingCancelMinor = !completed && addonRefund ? refundedMinor : 0;
   } else if (!tickets.length || tickets.some((item) => item.state === 'unknown')) {
     confirmedCancelMinor = null; pendingCancelMinor = null;
     amounts.confirmedRefundKrw = null; amounts.pendingRefundKrw = null; amounts.remainingTicketKrw = null;
+    amounts.expiredTicketKrw = null; amounts.pendingExcludedKrw = null;
     amounts.retainedCancellationFeeKrw = null; amounts.retainedServiceFeeKrw = null; amounts.periodRefundKrw = null;
+    priorRefundKrw = null; priorCancelMinor = null; periodCancelMinor = null;
   }
   if ((!holderPayment && !tickets.length) || !chargeCurrency || chargeMinor === null || confirmedCancelMinor === null || pendingCancelMinor === null
     || Object.values(amounts).includes(null))
     warnings.push('일부 거래의 티켓 또는 PG 금액 증거가 없습니다. 원거래·취소 자료를 별도로 대조하세요.');
-  return { ...amounts, ...(reservation.addonTicketItemId ? { addonTicketItemId: reservation.addonTicketItemId,
+  const activity = query.dateBasis === 'activity';
+  const paidInPeriod = within(payment.paidAt!.toISOString(), query);
+  const closingKrw = subtractKnown(confirmedPaymentKrw, amounts.confirmedRefundKrw);
+  const balanceMinor = subtractKnown(chargeMinor, confirmedCancelMinor);
+  const orderKrw = salesFigures(activity ? amounts.periodApprovedKrw : confirmedPaymentKrw,
+    activity ? amounts.periodRefundKrw : amounts.confirmedRefundKrw,
+    activity && !paidInPeriod ? subtractKnown(confirmedPaymentKrw, priorRefundKrw) : 0, closingKrw);
+  const chargedMinor = salesFigures(activity && !paidInPeriod ? 0 : chargeMinor,
+    activity ? periodCancelMinor : confirmedCancelMinor,
+    activity && !paidInPeriod ? subtractKnown(chargeMinor, priorCancelMinor) : 0, balanceMinor);
+  const composition = [amounts.remainingTicketKrw, amounts.pendingRefundKrw, amounts.pendingExcludedKrw, amounts.expiredTicketKrw,
+    amounts.retainedCancellationFeeKrw, amounts.retainedServiceFeeKrw]
+    .reduce<number | null>(addKnown, 0);
+  const compositionDifferenceKrw = subtractKnown(closingKrw, composition);
+  if (compositionDifferenceKrw !== null && compositionDifferenceKrw !== 0) warnings.push('환불 후 금액과 티켓·처리 중 환불·수수료의 구성 합계에 차이가 있습니다.');
+  return { ...amounts, sales: { orderKrw, chargedMinor }, compositionDifferenceKrw, ...(reservation.addonTicketItemId ? { addonTicketItemId: reservation.addonTicketItemId,
     addonRefundRequestedAt: addonRefund?.requestedAt ?? null } : {}), paymentId: payment.id, reservationNumber: reservation.reservationNumber, orderId: payment.tossOrderId,
     showtimeId: showtime.id, showtimeAt: showtime.dateTime.toISOString(), paidAt: payment.paidAt!.toISOString(),
     cancelledAt: payment.cancelledAt && before(payment.cancelledAt.toISOString(), cutoff) ? payment.cancelledAt.toISOString() : null,
     storedPaymentAmount: payment.amount, storedPaymentCurrency: payment.currency,
     provider: payment.provider, method: payment.method, chargeCurrency, chargeMinor, confirmedCancelMinor, pendingCancelMinor,
-    balanceMinor: chargeMinor !== null && confirmedCancelMinor !== null ? chargeMinor - confirmedCancelMinor : null, tickets, warnings };
+    balanceMinor, tickets, warnings };
 }
 
 function refundAttemptAt(refund: Refund | null, cutoff: number) {
@@ -317,10 +376,6 @@ function refundAttemptAt(refund: Refund | null, cutoff: number) {
     restoredAt: typeof selected.rightsRestoredAt === 'string' ? selected.rightsRestoredAt : null,
     cancellationQuote: record(selected.cancellationQuote), providerRefund: record(selected.providerRefund),
     cancelRequest: record(selected.cancelRequest) };
-}
-
-function addKnown(left: number | null, right: number | null): number | null {
-  return left === null || right === null ? null : left + right;
 }
 
 function validCalendarDate(value: unknown): value is string {

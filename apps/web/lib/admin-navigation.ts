@@ -18,7 +18,7 @@ export const ADMIN_NAVIGATION: Array<{ id: string; label: string; items: AdminNa
   { id: 'sales', label: '공연·예매', items: [
     { label: '공연 관리', href: '/admin/performances', description: '공연 등록, 판매 준비와 공개', capabilities: ['event.write'] },
     { label: '예매·취소', href: '/admin/bookings', description: '예매 검색, 결제 확인과 취소', keywords: '예매 관리 환불 결제', capabilities: ['reservations.read'] },
-    { label: '정산 자료', href: '/admin/settlement', description: '결제·환불과 결제사 정산 대조', keywords: '내보내기 원장 PG', capabilities: ['settlement.export'] },
+    { label: '판매·정산', href: '/admin/settlement', description: '결제·환불과 결제사 정산 대조', keywords: '내보내기 원장 PG', capabilities: ['settlement.export'] },
   ] },
   { id: 'field', label: '좌석·현장', items: [
     { label: '좌석 관리', href: '/admin/seat-operations', description: '판매 제한, 좌석 복구와 재판매', keywords: '좌석 운영', capabilities: SEAT_OPERATION_CAPABILITIES },

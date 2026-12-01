@@ -25,3 +25,7 @@ No schema migration or rewrite of original orders, payments, tickets, cancellati
 This is an evidence reader, not a new accounting close system. Data missing from historical records cannot be manufactured. Provider evidence, independent bank statements, foreign merchant settlement access and real closing approval remain external gates. [Runbook](../runbooks/finance-ledger-reconciliation.md) specifies reconciliation and discrepancy records. The [Toss API reference](https://docs.tosspayments.com/reference#정산-조회) defines settlement date bases and transaction rows.
 
 과거 좌석 취소 준비가 내부 실패로 보상 복구되어 command/견적이 지워진 경우, 기준 시각 이후 수정된 티켓의 과거 상태를 active나 0원으로 복원하지 않는다. 관련 금액은 미확인으로 유지한다. 취소일을 확정할 수 없는 거래는 취소일 조회에서 대조 후보로 포함하며 경고한다. 이 보수적인 판정은 입장 등 다른 변경으로 수정 시각이 갱신된 과거 티켓에도 적용될 수 있다. 현재 시각 조회 또는 보존된 원본 증거로 재대조한다.
+
+## 판매·정산 조회 확장 (2026-12-01)
+
+기본 `event_total`은 공연 판매 시작부터 기준 시각까지, `activity`는 한국 시간 기준 승인과 환불 완료의 발생 시점별 증감을 반환한다. 후자는 이전 결제도 포함해 시작·종료 금액이 이어진다. 같은 결제 행에서 원화 주문 기준과 실제 청구 통화 기준을 각각 계산하고 화면과 한글 CSV가 이 값을 공유한다. 한글 CSV의 달러는 달러 단위이며 소수점 둘째 자리까지의 금액이다. 기존 승인일·취소일 기반 조회와 기존 파일 형식은 그대로 지원한다.
