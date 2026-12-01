@@ -74,7 +74,7 @@ export class FinanceLedgerService {
     const cutoff = new Date(query.dateBasis === 'activity'
       ? Math.min(requestedCutoff, Date.parse(`${query.dateTo}T23:59:59.999+09:00`)) : requestedCutoff);
     const snapshotQuery = { ...query, asOf: cutoff.toISOString() };
-    const { sources, items, title } = await this.db.transaction(async (tx) => {
+    const { sources, saleSources, items, title } = await this.db.transaction(async (tx) => {
       const [event] = await tx.select({ title: performances.title }).from(performances).where(eq(performances.id, query.eventId));
       if (!event) throw new NotFoundException('공연을 찾을 수 없습니다');
       if (query.showtimeId) {
@@ -86,10 +86,12 @@ export class FinanceLedgerService {
         .from(payments).innerJoin(reservations, eq(payments.reservationId, reservations.id))
         .innerJoin(showtimes, eq(reservations.showtimeId, showtimes.id)).leftJoin(refunds, eq(refunds.paymentId, payments.id))
         .where(and(eq(showtimes.performanceId, query.eventId), query.showtimeId ? eq(showtimes.id, query.showtimeId) : undefined,
-          lte(payments.paidAt, cutoff))).orderBy(asc(payments.paidAt), asc(payments.id));
-      const items = sources.length ? await tx.select().from(ticketItems)
-        .where(inArray(ticketItems.paymentId, sources.map(({ payment }) => payment.id))).orderBy(asc(ticketItems.seatKey)) : [];
-      return { sources, items, title: event.title };
+          lte(payments.paidAt, query.includeProvider === 'true' ? new Date(requestedCutoff) : cutoff))).orderBy(asc(payments.paidAt), asc(payments.id));
+      // The provider's sold/payout date can precede the locally recorded approval.
+      const saleSources = sources.filter(({ payment }) => payment.paidAt && payment.paidAt <= cutoff);
+      const items = saleSources.length ? await tx.select().from(ticketItems)
+        .where(inArray(ticketItems.paymentId, saleSources.map(({ payment }) => payment.id))).orderBy(asc(ticketItems.seatKey), asc(ticketItems.id)) : [];
+      return { sources, saleSources, items, title: event.title };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
     const byPayment = new Map<string, Item[]>();
     for (const item of items) {
@@ -97,7 +99,7 @@ export class FinanceLedgerService {
       if (group) group.push(item);
       else byPayment.set(item.paymentId, [item]);
     }
-    const rows = sources.map((source) => describePayment(source, byPayment.get(source.payment.id) ?? [], snapshotQuery))
+    const rows = saleSources.map((source) => describePayment(source, byPayment.get(source.payment.id) ?? [], snapshotQuery))
       .filter((row) => {
         if (query.dateBasis === 'paid_at') return within(row.paidAt, query);
         if (query.dateBasis === 'cancelled_at') return within(row.cancelledAt, query) || within(row.addonRefundRequestedAt ?? null, query)
@@ -167,6 +169,7 @@ export class FinanceLedgerService {
       }
     }
     const failed = scopes.filter((scope) => scope.status === 'failed').length;
+    rows.sort((a, b) => a.soldDate.localeCompare(b.soldDate) || (a.transactionKey ?? '').localeCompare(b.transactionKey ?? ''));
     return { dateBasis: query.providerDateBasis, observedAt: new Date().toISOString(), rows, scopes,
       status: failed ? failed === scopes.length ? 'failed' : 'partial' : rows.length ? 'ready' : 'empty' };
   }

@@ -108,7 +108,7 @@ export function SettlementDashboard({ user: suppliedUser, data: suppliedData, re
           <label className="space-y-1">결제사 시작일<Input type="date" value={form.dateFrom} onChange={(event) => setForm({ ...form, dateFrom: event.target.value })} /></label>
           <label className="space-y-1">결제사 종료일<Input type="date" value={form.dateTo} onChange={(event) => setForm({ ...form, dateTo: event.target.value })} /></label>
         </> : <p className="self-center sm:col-span-2">{form.dateFrom} ~ {form.dateTo}</p>}
-        <label className="space-y-1 text-sm">결제사 날짜 기준<select aria-label="PG 기간 기준" className={inputStyle} value={form.providerDateBasis} onChange={(event) => setForm({ ...form, providerDateBasis: event.target.value as FinanceLedgerQuery['providerDateBasis'] })}>
+        <label className="space-y-1 text-sm">결제사 날짜 기준<select aria-label="결제사 날짜 기준" className={inputStyle} value={form.providerDateBasis} onChange={(event) => setForm({ ...form, providerDateBasis: event.target.value as FinanceLedgerQuery['providerDateBasis'] })}>
           <option value="paidOutDate">정산 지급일</option><option value="soldDate">정산 매출일</option></select></label>
       </div>}
       <div className="flex flex-wrap items-center gap-3"><Button type="submit" disabled={loading || !current.eventId}>판매 조회</Button>

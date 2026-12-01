@@ -128,6 +128,18 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
       dataset: 'payments', reason: '조회 이후 변경 확인', expectedVersion: october.body.exportVersions.sales }).expect(409);
   });
 
+  it('includes a provider transaction with a later local approval without adding it to the earlier sales period', async () => {
+    const fixture = await sample();
+    provider.querySettlements.mockResolvedValue([{ paymentKey: fixture.paymentKey, transactionKey: 'documented-sale',
+      currency: 'USD', amount: 80, payOutAmount: 78, soldDate: '2026-08-31', paidOutDate: '2026-09-04' }]);
+    const { body } = await request(app.getHttpServer()).get('/admin/settlement/ledger').query({ eventId: fixture.eventId,
+      dateBasis: 'activity', dateFrom: '2026-08-31', dateTo: '2026-08-31', asOf: '2026-09-05T00:00:00Z',
+      includeProvider: 'true', providerDateBasis: 'soldDate' }).expect(200);
+    expect(body.sales.orderKrw.closing).toBe(0);
+    expect(body.rows).toHaveLength(0);
+    expect(body.provider.rows).toMatchObject([{ transactionKey: 'documented-sale', payoutMinor: 7800 }]);
+  });
+
   it('rejects provider ranges longer than 31 inclusive days before any external request while keeping internal ledger access', async () => {
     const fixture = await sample();
     provider.querySettlements.mockClear();
