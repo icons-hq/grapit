@@ -25,26 +25,29 @@ export function useRestartCheckout(options: {
   const [restartError, setRestartError] = useState<string | null>(null);
   const locale = getClientLocale();
 
-  async function restart(reservation: ReservationDetail, keepSelection = true) {
+  async function restart(reservation: ReservationDetail, keepSelection = true, closeMissing = false) {
     if (inFlight.current || !reservation.tossOrderId || !reservation.performanceId || !reservation.showtimeId) return false;
     inFlight.current = true;
     setRestarting(true);
     setRestartError(null);
     const buyerId = useAuthStore.getState().user?.id;
     try {
-      const result = await apiClient.post<EndCheckoutResponse>('/api/v1/payments/checkout/end', {
-        orderId: reservation.tossOrderId, keepSelection,
-      }, { showErrorToast: false });
+      const result = await apiClient.post<EndCheckoutResponse>(
+        closeMissing ? '/api/v1/payments/wallet/close-missing' : '/api/v1/payments/checkout/end',
+        closeMissing ? { orderId: reservation.tossOrderId } : { orderId: reservation.tossOrderId, keepSelection },
+        { showErrorToast: false });
       if (useAuthStore.getState().user?.id !== buyerId) return false;
       if (reservation.addonParentReservationId) {
         useBookingStore.getState().clearBooking();
+        void queryClient.invalidateQueries({ queryKey: ['reservations'] });
         void queryClient.invalidateQueries({ queryKey: ['ticket-addons', buyerId, reservation.addonTicketItemId] });
         options.beforeNavigate?.();
         router.replace(getLocalizedPathname(`/mypage/reservations/${reservation.addonParentReservationId}`, locale));
         return true;
       }
       const base = getLocalizedPathname(`/booking/${reservation.performanceId}`, locale);
-      if (reservation.walletState === 'expired' || reservation.walletState === 'ended' || reservation.walletState === 'refunded') {
+      if (closeMissing || reservation.walletState === 'buyer_closed' || reservation.walletState === 'expired'
+        || reservation.walletState === 'ended' || reservation.walletState === 'refunded') {
         // A historical order owns no current browser locks. Another tab may already hold seats.
         useBookingStore.getState().clearBooking();
         void queryClient.invalidateQueries({ queryKey: ['reservations'] });

@@ -36,6 +36,7 @@ export const reservations = pgTable('reservations', {
   walletNextCheckAt: timestamp('wallet_next_check_at', { withTimezone: true }),
   walletClientExit: varchar('wallet_client_exit', { length: 32 }),
   walletCheckedAt: timestamp('wallet_checked_at', { withTimezone: true }),
+  walletMissingSince: timestamp('wallet_missing_since', { withTimezone: true }),
   walletSupportThreadId: uuid('wallet_support_thread_id').references((): AnyPgColumn => supportThreads.id, { onDelete: 'set null' }),
   walletChargeReportedAt: timestamp('wallet_charge_reported_at', { withTimezone: true }),
   walletRetryAt: timestamp('wallet_retry_at', { withTimezone: true }),

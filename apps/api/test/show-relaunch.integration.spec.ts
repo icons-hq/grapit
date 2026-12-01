@@ -1,6 +1,7 @@
 import { AdminBookingService } from '../src/modules/admin/admin-booking.service.js';
 import { FinanceLedgerService } from '../src/modules/admin/finance-ledger.service.js';
 import { TossPaymentError } from '../src/modules/payment/toss-payments.client.js';
+import { WalletRecoveryService } from '../src/modules/payment/wallet-recovery.service.js';
 import { RefundService } from '../src/modules/refund/refund.service.js';
 import { PaymentCancellationFinalizerService } from '../src/modules/cancellation/payment-cancellation-finalizer.service.js';
 import { startPostgresContainer } from './helpers/postgres-container.js';
@@ -1273,6 +1274,89 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
     const seatA = await db.select().from(seatInventories).where(and(eq(seatInventories.showtimeId, f.showtimeId),
       eq(seatInventories.seatKey, f.first.seatKey)));
     expect(seatA[0]?.status).toBe('available');
+  });
+
+  it.each(['seat', 'addon'])('closes a repeatedly missing %s order and recovers a late charge without a webhook', async kind => {
+    const f = await fixture(), r = await order(f);
+    let otherTicket: typeof ticketItems.$inferSelect;
+    if (kind === 'addon') {
+      otherTicket = (await ticket(f, '1F:A-2'))[0]!;
+      await db.update(reservations).set({ status: 'CONFIRMED' }).where(eq(reservations.id, otherTicket.reservationId));
+      await qr.ensureIssuedTicketsForReservation({ reservationId: otherTicket.reservationId, paymentId: otherTicket.paymentId });
+      await db.delete(reservationSeats).where(eq(reservationSeats.reservationId, r.id));
+      await db.update(reservations).set({ addonTicketItemId: otherTicket.id, addonAmount: r.totalAmount }).where(eq(reservations.id, r.id));
+    }
+    const old = new Date(Date.now() - 45 * 60_000), due = new Date(Date.now() - 6 * 60_000);
+    await db.update(reservations).set({ checkoutStartedAt: old, createdAt: old, paymentDeadlineAt: due,
+      providerChargeCurrency: 'USD', providerChargeAmountMinor: 3536, providerChargeRate: '0.00068',
+      providerChargeQuotedAt: old }).where(eq(reservations.id, r.id));
+    const request = { orderId: r.tossOrderId!, userId: f.userId };
+    const paymentKey = randomUUID();
+    const approved = { orderId: request.orderId, paymentKey, method: '해외간편결제', easyPay: { provider: 'ALIPAY' },
+      currency: 'USD', totalAmount: 35.36, balanceAmount: 35.36, status: 'DONE', approvedAt: new Date().toISOString() };
+    const missing = new TossPaymentError('NOT_FOUND_PAYMENT', 'missing', 404);
+    let providerReversed = false;
+    const reversed = { ...approved, status: 'CANCELED', balanceAmount: 0,
+      cancels: [{ cancelStatus: 'DONE', cancelAmount: 35.36, canceledAt: new Date().toISOString() }] };
+    const toss = { queryPaymentByOrderId: vi.fn().mockRejectedValue(missing), queryTransactions: vi.fn().mockResolvedValue([]),
+      queryPayment: vi.fn(async () => providerReversed ? reversed : approved), cancelPayment: vi.fn(async (key: string) => {
+        expect(key).toBe(paymentKey);
+        const [claim] = await db.select().from(payments).where(eq(payments.reservationId, r.id));
+        expect(claim).toMatchObject({ status: 'DONE', asyncStatus: 'cancel_pending',
+          providerMetadata: { asyncDoneCompensation: { kind: 'cancelled_checkout', attempts: 0 } } });
+        providerReversed = true;
+        if (kind === 'addon') throw new Error('response lost after cancellation');
+        return reversed;
+      }) };
+    const locks = { acquirePaymentConfirmLock: async () => true, refreshPaymentConfirmLock: async () => true,
+      releasePaymentConfirmLock: async () => {} };
+    const service = new PaymentService(db, undefined, qr, toss as never, undefined, undefined, locks as never);
+    const worker = new WalletRecoveryService(db, service, { sendWalletUpdate: async () => ({ success: true }) } as never);
+    const detail = () => buyerCancellations(toss).getReservationDetail(r.id, f.userId);
+    await expect(service.closeMissingWallet({ ...request, userId: randomUUID() })).rejects.toMatchObject({ status: 404 });
+    await expect(service.closeMissingWallet(request)).rejects.toBeInstanceOf(ConflictException);
+    expect(toss.queryPaymentByOrderId).not.toHaveBeenCalled();
+    await service.checkPaymentStatus(request);
+    expect((await detail()).walletReview?.canCloseAndRebook).toBe(false);
+    await db.update(reservations).set({ walletMissingSince: due }).where(eq(reservations.id, r.id));
+    expect((await detail()).walletReview?.canCloseAndRebook).toBe(true);
+    await expect(service.endUnconfirmedCheckout({ ...request, keepSelection: false })).rejects.toBeInstanceOf(ConflictException);
+    toss.queryPaymentByOrderId.mockRejectedValueOnce(new TossPaymentError('NOT_FOUND_MERCHANT', 'wrong credential', 404));
+    await expect(service.closeMissingWallet(request)).rejects.toBeInstanceOf(ConflictException);
+    expect((await detail()).status).toBe('PENDING_PAYMENT');
+    await expect(service.closeMissingWallet(request)).resolves.toEqual({ ended: true, canKeepSelection: false });
+    await expect(service.closeMissingWallet(request)).resolves.toEqual({ ended: true, canKeepSelection: false });
+    expect(await detail()).toMatchObject({ status: 'CANCELLED', walletState: 'buyer_closed' });
+
+    if (kind === 'seat') {
+      otherTicket = (await ticket(f, '1F:A-1'))[0]!;
+      await db.update(reservations).set({ status: 'CONFIRMED' }).where(eq(reservations.id, otherTicket.reservationId));
+      await qr.ensureIssuedTicketsForReservation({ reservationId: otherTicket.reservationId, paymentId: otherTicket.paymentId });
+    }
+    toss.queryPaymentByOrderId.mockResolvedValue(approved);
+    if (kind === 'addon') {
+      for (let retry = 0; retry < 2; retry++) {
+        toss.queryPayment.mockRejectedValueOnce(new Error('Payment record found, verification temporarily unavailable'));
+        await db.update(reservations).set({ walletNextCheckAt: due }).where(eq(reservations.id, r.id));
+        await worker.sweep();
+      }
+      const cases = await db.select().from(schema.supportThreads).where(eq(schema.supportThreads.reservationId, r.id));
+      expect(cases).toHaveLength(1);
+      expect(cases[0]).toMatchObject({ priority: 'urgent', messageCount: 1 });
+      expect(toss.cancelPayment).not.toHaveBeenCalled();
+    }
+    await db.update(reservations).set({ walletNextCheckAt: due }).where(eq(reservations.id, r.id));
+    await worker.sweep();
+    if (kind === 'addon') {
+      expect((await detail()).walletState).toBe('refund_pending');
+      await service.recoverAsyncDoneCompensations(new Date(Date.now() + 20 * 60_000));
+    }
+    await service.reconcileAsyncPaymentReturn({ ...request, paymentKey });
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    expect(await detail()).toMatchObject({ status: 'CANCELLED', walletState: 'refunded' });
+    expect(await db.select().from(ticketItems).where(eq(ticketItems.reservationId, r.id))).toHaveLength(0);
+    expect((await db.select().from(ticketItems).where(eq(ticketItems.id, otherTicket!.id)))[0]?.status).toBe('active');
+    expect((await db.select().from(schema.tickets).where(eq(schema.tickets.ticketItemId, otherTicket!.id)))[0]?.status).toBe('active');
   });
 
   it('reverses a verified late wallet charge on an operator-closed unpaid order and preserves the cancellation', async () => {

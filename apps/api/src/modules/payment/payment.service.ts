@@ -37,6 +37,7 @@ import {
   reservations,
   seatInventories,
   showtimes,
+  supportThreads,
   ticketItems,
 } from '../../database/schema/index.js';
 import { BookingGateway } from '../booking/booking.gateway.js';
@@ -63,7 +64,8 @@ import type {
   EndCheckoutResponse,
 } from '@grabit/shared';
 import { TICKET_SERVICE_FEE_KRW, type WalletSdkErrorCode } from '@grabit/shared';
-import { TossPaymentsClient, TOSS_CANCEL_TIMEOUT_MS, TOSS_TRANSACTION_PAGE_SIZE, type TossPaymentResponse } from './toss-payments.client.js';
+import { TossPaymentError, TossPaymentsClient, TOSS_CANCEL_TIMEOUT_MS, TOSS_TRANSACTION_PAGE_SIZE, type TossPaymentResponse } from './toss-payments.client.js';
+import { BUYER_CLOSED_MISSING_WALLET, canCloseMissingWallet } from './wallet-recovery-state.js';
 import { ProviderChargeQuoteService } from './provider-charge-quote.service.js';
 import {
   PaymentCancellationFinalizerService,
@@ -376,6 +378,7 @@ type PaymentStatusPartialCancelTicketItemCancellation = {
 export class PaymentOrderBusyException extends ServiceUnavailableException {}
 class WalletRetryStartedException extends ConflictException {}
 class WalletOrderClosedException extends ConflictException {}
+type WalletOrderLookup = { kind: 'found'; paymentKey: string } | { kind: 'missing' | 'unverified' };
 
 @Injectable()
 export class PaymentService {
@@ -951,6 +954,49 @@ export class PaymentService {
     return value instanceof Date && !Number.isNaN(value.getTime());
   }
 
+  async closeMissingWallet(input: { orderId: string; userId: string }): Promise<EndCheckoutResponse> {
+    const match = and(eq(reservations.tossOrderId, input.orderId), eq(reservations.userId, input.userId));
+    const [r] = await this.db.select({ id: reservations.id, createdAt: reservations.createdAt,
+      status: reservations.status, reason: reservations.cancelReason, eligible: canCloseMissingWallet,
+      showtimeId: reservations.showtimeId, addonAmount: reservations.addonAmount,
+    }).from(reservations).where(match);
+    if (!r) throw new NotFoundException('예매 정보를 찾을 수 없습니다.');
+    const ended = { ended: true as const, canKeepSelection: false };
+    if (r.status === 'CANCELLED' && r.reason === BUYER_CLOSED_MISSING_WALLET) return ended;
+    if (!r.eligible) throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
+    if (!this.tossClient) throw new ServiceUnavailableException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
+
+    const limit = Date.now() + 15_000;
+    let lookup: WalletOrderLookup;
+    try { lookup = await this.lookupWalletOrder(input.orderId, r.createdAt, limit); }
+    catch { throw new ServiceUnavailableException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE); }
+    if (lookup.kind === 'found') {
+      await this.reconcileAsyncPaymentReturn({ ...input, paymentKey: lookup.paymentKey }, limit);
+    }
+    if (lookup.kind !== 'missing') throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
+
+    const result = await this.withPaymentOrderLease(input.orderId, assertLease => this.db.transaction(async tx => {
+      const [current] = await tx.select({ status: reservations.status, reason: reservations.cancelReason })
+        .from(reservations).where(match).for('update');
+      if (current?.status === 'CANCELLED' && current.reason === BUYER_CLOSED_MISSING_WALLET) return;
+      await assertLease();
+      const [closed] = await tx.update(reservations).set({
+        status: 'CANCELLED', cancelReason: BUYER_CLOSED_MISSING_WALLET, cancelledAt: sql`now()`,
+        walletRetryAt: sql`now()`, walletCheckedAt: sql`now()`, walletNextCheckAt: sql`now() + interval '5 minutes'`,
+        updatedAt: sql`now()`,
+      }).where(and(match, canCloseMissingWallet)).returning({ thread: reservations.walletSupportThreadId });
+      if (!closed) throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
+      if (closed.thread) await tx.update(supportThreads).set({ status: 'resolved', escalationState: 'resolved',
+        resolvedAt: sql`now()`, updatedAt: sql`now()` }).where(and(eq(supportThreads.id, closed.thread),
+        isNull(supportThreads.assigneeUserId), eq(supportThreads.messageCount, 1),
+        eq(supportThreads.status, 'waiting_operator'), eq(supportThreads.escalationState, 'auto_escalated')));
+      await assertLease();
+    }));
+    if (!result.acquired) throw new PaymentOrderBusyException('결제 확인이 이미 진행 중입니다.');
+    if (r.addonAmount > 0) await this.bookingGateway?.publishAddonStockChanged(r.showtimeId).catch(() => undefined);
+    return ended;
+  }
+
   private toDate(value: unknown): Date | null {
     const date = value instanceof Date
       ? value
@@ -1136,16 +1182,19 @@ export class PaymentService {
   /** Refresh provider evidence without ever cancelling or releasing an unknown handoff. */
   async checkPaymentStatus(input: { orderId: string; userId: string }, deadlineMs?: number): Promise<{
     outcome: 'checked' | 'unavailable' | 'not_needed';
+    closedPaymentNeedsReview?: true;
   }> {
     const [reservation] = await this.db.select({
       id: reservations.id, status: reservations.status, createdAt: reservations.createdAt,
       checkoutStartedAt: reservations.checkoutStartedAt,
+      cancelReason: reservations.cancelReason, missingSince: reservations.walletMissingSince,
       checkoutPaymentMethod: reservations.checkoutPaymentMethod,
     }).from(reservations).where(and(
       eq(reservations.tossOrderId, input.orderId), eq(reservations.userId, input.userId),
     ));
     if (!reservation) throw new NotFoundException('예매 정보를 찾을 수 없습니다.');
-    if (reservation.status !== 'PENDING_PAYMENT' || !reservation.checkoutStartedAt) {
+    const watchingClosed = reservation.status === 'CANCELLED' && reservation.cancelReason === BUYER_CLOSED_MISSING_WALLET;
+    if ((!watchingClosed && reservation.status !== 'PENDING_PAYMENT') || !reservation.checkoutStartedAt) {
       return { outcome: 'not_needed' };
     }
     if (reservation.checkoutPaymentMethod?.method === 'VIRTUAL_ACCOUNT') {
@@ -1164,22 +1213,27 @@ export class PaymentService {
     if (!this.tossClient) return { outcome: 'unavailable' };
     const [payment] = await this.db.select({ paymentKey: payments.paymentKey })
       .from(payments).where(eq(payments.reservationId, reservation.id));
+    let verifyingClosedCharge = false;
     try {
       // A browser can return without a payment key. Discover it by exact order
       // or ledger, then recheck the payment with the wallet widget account.
-      const paymentKey = payment?.paymentKey
-        ?? await this.findAsyncCheckoutPaymentKey(input.orderId, reservation.createdAt, deadlineMs);
-      // A successfully queried but empty ledger does not prove an async wallet
-      // is unpaid. Leave the order protected without claiming the lookup failed.
-      if (!paymentKey) return { outcome: 'checked' };
+      const lookup: WalletOrderLookup = payment?.paymentKey ? { kind: 'found', paymentKey: payment.paymentKey }
+        : await this.lookupWalletOrder(input.orderId, reservation.createdAt, deadlineMs);
+      if (!watchingClosed && (lookup.kind === 'missing') !== Boolean(reservation.missingSince)) {
+        await this.db.update(reservations).set({ walletMissingSince: lookup.kind === 'missing'
+          ? sql`coalesce(${reservations.walletMissingSince}, now())` : null }).where(and(
+          eq(reservations.id, reservation.id), eq(reservations.status, 'PENDING_PAYMENT')));
+      }
+      if (lookup.kind !== 'found') return { outcome: lookup.kind === 'missing' ? 'checked' : 'unavailable' };
+      verifyingClosedCharge = watchingClosed;
       // Re-read by key, validate order/amount/method, and use the same locked,
       // idempotent finalization/compensation path as a provider return.
-      const verified = { ...input, paymentKey };
+      const verified = { ...input, paymentKey: lookup.paymentKey };
       if (deadlineMs) await this.reconcileAsyncPaymentReturn(verified, deadlineMs);
       else await this.reconcileAsyncPaymentReturn(verified);
       return { outcome: 'checked' };
     } catch {
-      return { outcome: 'unavailable' };
+      return verifyingClosedCharge ? { outcome: 'unavailable', closedPaymentNeedsReview: true } : { outcome: 'unavailable' };
     }
   }
 
@@ -1349,34 +1403,45 @@ export class PaymentService {
     return result.value;
   }
 
-  private async findAsyncCheckoutPaymentKey(orderId: string, createdAt: Date | null, deadlineMs?: number): Promise<string | null> {
+  private async lookupWalletOrder(orderId: string, createdAt: Date | null, deadlineMs?: number): Promise<WalletOrderLookup> {
     const now = new Date();
     if (!this.isValidDate(createdAt) || createdAt > now) throw new Error('Invalid checkout date');
     // Expired sessions can exist at Toss without a sale in the ledger.
+    let exactMiss = false;
     try {
       const payment = await this.tossClient!.queryPaymentByOrderId(orderId, {
         secretKeyScope: 'foreign-easy-pay', ...(deadlineMs ? { timeoutMs: this.remainingLookupMs(deadlineMs) } : {}),
       });
-      if (payment.orderId === orderId && payment.paymentKey) return payment.paymentKey;
-    } catch { /* A missing order or lookup failure still requires a ledger check. */ }
-    const rows = await this.tossClient!.queryTransactions({
-      ...(deadlineMs ? { timeoutMs: this.remainingLookupMs(deadlineMs) } : {}),
-      startDate: formatTossKstDateTime(new Date(createdAt.getTime() - 10 * 60_000)),
-      endDate: formatTossKstDateTime(now),
-      secretKeyScope: 'foreign-easy-pay',
-      limit: TOSS_TRANSACTION_PAGE_SIZE,
-    });
-    // Bound an interactive request to one provider page (up to 65s). A full page
-    // can hide a later approval or another key: incomplete evidence stays unknown.
-    if (rows.length >= TOSS_TRANSACTION_PAGE_SIZE) throw new Error('Incomplete payment ledger');
-    const keys = new Set<string>();
-    for (const row of rows) {
-      if (row.orderId !== orderId) continue;
-      if (typeof row.paymentKey !== 'string' || !row.paymentKey.trim()) throw new Error('Missing payment key');
-      keys.add(row.paymentKey);
+      if (payment.orderId === orderId && payment.paymentKey) return { kind: 'found', paymentKey: payment.paymentKey };
+    } catch (error) {
+      exactMiss = error instanceof TossPaymentError && error.code === 'NOT_FOUND_PAYMENT' && error.httpStatus === 404;
     }
-    if (keys.size > 1) throw new Error('Ambiguous payment keys');
-    return keys.values().next().value ?? null;
+    const startDate = formatTossKstDateTime(new Date(createdAt.getTime() - 10 * 60_000));
+    const endDate = formatTossKstDateTime(now);
+    const keys = new Set<string>();
+    const cursors = new Set<string>();
+    let startingAfter: string | undefined;
+    const ledgerDeadline = deadlineMs ?? Date.now() + 15_000;
+    for (let page = 0; page < 10; page++) {
+      const rows = await this.tossClient!.queryTransactions({ startDate, endDate, secretKeyScope: 'foreign-easy-pay',
+        limit: TOSS_TRANSACTION_PAGE_SIZE, timeoutMs: this.remainingLookupMs(ledgerDeadline),
+        ...(startingAfter ? { startingAfter } : {}) });
+      for (const row of rows) {
+        if (typeof row?.orderId !== 'string' || !row.orderId.trim()) throw new Error('Invalid payment ledger');
+        if (row.orderId !== orderId) continue;
+        if (typeof row.paymentKey !== 'string' || !row.paymentKey.trim()) throw new Error('Missing payment key');
+        keys.add(row.paymentKey);
+      }
+      if (keys.size > 1) throw new Error('Ambiguous payment keys');
+      if (rows.length < TOSS_TRANSACTION_PAGE_SIZE) {
+        const paymentKey = keys.values().next().value;
+        return paymentKey ? { kind: 'found', paymentKey } : { kind: exactMiss ? 'missing' : 'unverified' };
+      }
+      startingAfter = rows.at(-1)?.transactionKey;
+      if (!startingAfter || cursors.has(startingAfter)) break;
+      cursors.add(startingAfter);
+    }
+    throw new Error('Incomplete payment ledger');
   }
 
   private remainingLookupMs(deadlineMs: number) {
@@ -1397,6 +1462,7 @@ export class PaymentService {
         status: reservations.status,
         addonTicketItemId: reservations.addonTicketItemId,
         checkoutPaymentMethod: reservations.checkoutPaymentMethod,
+        cancelReason: reservations.cancelReason,
       })
       .from(reservations)
       .where(eq(reservations.tossOrderId, input.orderId));
@@ -1435,6 +1501,10 @@ export class PaymentService {
       ? verifiedMethod.provider
       : checkoutMethod.provider;
     const paymentStatus = this.normalizeTossPaymentStatus(queriedPayment.status);
+    if (reservation.status === 'CANCELLED' && reservation.cancelReason === BUYER_CLOSED_MISSING_WALLET
+      && paymentStatus === 'PARTIAL_CANCELED') {
+      throw new ConflictException('일부 취소된 이전 지갑 결제의 잔액을 확인해야 합니다.');
+    }
     await this.upsertAsyncPaymentProgress(
       {
         eventId: [
@@ -3789,6 +3859,30 @@ export class PaymentService {
       idempotencyKey: this.buildCompensationIdempotencyKey(failure, payload),
       cancelRequestIdSeed: reservation.id,
     });
+    const identity = { reservationId: reservation.id, paymentKey, tossOrderId: orderId, method, provider,
+      currency: ledgerCharge.currency, amount: ledgerCharge.amount, cancelReason: reason,
+      paidAt: payload.data.approvedAt ? new Date(payload.data.approvedAt) : new Date(),
+      ...this.toPaymentProviderChargeValues(providerChargeQuote) };
+    const metadata = {
+      ...this.toProviderMetadataRecord(existingPayment?.providerMetadata),
+      ...(this.toRecoveredPaymentProviderMetadataValues(existingPayment, payload).providerMetadata ?? {}),
+      ...(scopeMetadata ?? {}),
+    };
+    let storedPaymentId = existingPayment?.id ?? null;
+    if (failure === 'cancelled_checkout') {
+      // A lost response or process exit after the PG call must leave a recoverable command.
+      const initial = buildCompensationRecord({ kind: failure, paymentKey, reason, payment: paymentSnapshot,
+        cancelCommand, outcome: { state: 'pending' }, now: new Date() });
+      const claim = { ...identity, status: 'DONE' as const, asyncStatus: 'cancel_pending',
+        providerMetadata: { ...metadata, [ASYNC_DONE_COMPENSATION_METADATA_KEY]: { ...initial, attempts: 0 },
+          [ASYNC_DONE_COMPENSATION_OPEN_METADATA_KEY]: true } };
+      const [claimed] = existingPayment
+        ? await this.db.update(payments).set(claim).where(and(eq(payments.id, existingPayment.id),
+          eq(payments.status, existingPayment.status))).returning({ id: payments.id })
+        : await this.db.insert(payments).values(claim).onConflictDoNothing().returning({ id: payments.id });
+      if (!claimed) throw new PaymentOrderBusyException('결제 상태를 다시 확인 중입니다.');
+      storedPaymentId = claimed.id;
+    }
     const manualRefundReason = input.manualRefundReason;
     const outcome: CompensationCancelOutcome = manualRefundReason
       ? { state: 'error', error: manualRefundReason }
@@ -3812,37 +3906,25 @@ export class PaymentService {
       || failure === 'payment_method_not_allowed';
 
     const paymentValues = {
-      reservationId: reservation.id,
-      paymentKey,
-      tossOrderId: orderId,
-      method,
-      provider,
-      currency: ledgerCharge.currency,
+      ...identity,
       asyncStatus: terminalCancelCompleted
         ? rejectedCharge ? 'compensation_cancelled' : asyncStatus
         : 'cancel_pending',
-      amount: ledgerCharge.amount,
       status: terminalCancelCompleted ? 'CANCELED' as const : 'DONE' as const,
-      paidAt: payload.data.approvedAt ? new Date(payload.data.approvedAt) : now,
       cancelledAt: terminalCancelCompleted ? now : null,
-      cancelReason: reason,
-      ...this.toPaymentProviderChargeValues(providerChargeQuote),
       providerMetadata: {
-        ...this.toProviderMetadataRecord(existingPayment?.providerMetadata),
-        ...(this.toRecoveredPaymentProviderMetadataValues(existingPayment, payload).providerMetadata ?? {}),
-        ...(scopeMetadata ?? {}),
+        ...metadata,
         [ASYNC_DONE_COMPENSATION_METADATA_KEY]: record,
         [ASYNC_DONE_COMPENSATION_OPEN_METADATA_KEY]: isOpenCompensationState(record.state),
       },
     };
 
-    let storedPaymentId = existingPayment?.id ?? null;
-
-    if (existingPayment) {
+    if (storedPaymentId) {
       await this.db
         .update(payments)
         .set(paymentValues)
-        .where(eq(payments.id, existingPayment.id));
+        .where(and(eq(payments.id, storedPaymentId), failure === 'cancelled_checkout'
+          ? and(eq(payments.status, 'DONE'), eq(payments.asyncStatus, 'cancel_pending')) : undefined));
     } else {
       const [insertedPayment] = await this.db
         .insert(payments)
@@ -4600,7 +4682,7 @@ export class PaymentService {
     const snapshot = toCompensationCancelSnapshot(record);
     const baseIdempotencyKey = (record.cancelRequest.options.idempotencyKey
       ?? `async-done-compensation:${record.paymentKey}`).replace(/:retry-\d+$/, '');
-    const cancelCommand = buildFullPaymentCancelRequest({
+    const cancelCommand = record.attempts === 0 ? record.cancelRequest : buildFullPaymentCancelRequest({
       payment: snapshot,
       reason: record.reason,
       idempotencyKey: `${baseIdempotencyKey}:retry-${attempt}`,

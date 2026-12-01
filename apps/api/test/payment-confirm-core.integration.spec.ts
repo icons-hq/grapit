@@ -189,6 +189,30 @@ describe('Payment confirm core — PostgreSQL', () => {
     expect(await db.select().from(payments).where(eq(payments.reservationId, reservation.id))).toHaveLength(0);
   });
 
+  it('keeps the wallet order open if a charge report arrives during the final provider lookup', async () => {
+    const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' } });
+    const old = new Date(Date.now() - 40 * 60_000);
+    await db.update(reservations).set({ createdAt: old, checkoutStartedAt: old, paymentDeadlineAt: old,
+      walletMissingSince: old }).where(eq(reservations.id, reservation.id));
+    let started!: () => void, finish!: () => void;
+    const checking = new Promise<void>(resolve => { started = resolve; });
+    const release = new Promise<void>(resolve => { finish = resolve; });
+    const toss = { queryPaymentByOrderId: async () => { started(); await release; throw new TossPaymentError('NOT_FOUND_PAYMENT', 'missing', 404); },
+      queryTransactions: async () => [] };
+    const locks = { acquirePaymentConfirmLock: async () => true, refreshPaymentConfirmLock: async () => true,
+      releasePaymentConfirmLock: async () => {} };
+    const service = new PaymentService(db, undefined, undefined, toss as never, undefined, undefined, locks as never);
+    const wallet = new WalletRecoveryService(db, service, {} as never);
+    const closing = service.closeMissingWallet({ orderId: reservation.tossOrderId!, userId });
+    await checking;
+    try { await wallet.openCase(reservation.tossOrderId!, userId, 'charge_report'); } finally { finish(); }
+    await expect(closing).rejects.toBeInstanceOf(ConflictException);
+    const [r] = await db.select().from(reservations).where(eq(reservations.id, reservation.id));
+    expect(r).toMatchObject({ status: 'PENDING_PAYMENT', walletChargeReportedAt: expect.any(Date), walletRetryAt: null });
+    await db.delete(reservations).where(eq(reservations.id, reservation.id));
+  });
+
   it('checks a missing-key wallet offline, coalesces operator cases and only releases retry after a verified expiry', async () => {
     const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
       checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
@@ -208,11 +232,11 @@ describe('Payment confirm core — PostgreSQL', () => {
     expect(toss.queryTransactions).toHaveBeenCalledTimes(1);
     const pending = await read();
     expect(pending).toMatchObject({ status: 'PENDING_PAYMENT', walletChargeReportedAt: null });
-    expect(pending.walletCheckedAt).toBeInstanceOf(Date);
+    expect(pending.walletCheckedAt).toBeNull(); // An empty ledger did not resolve the MID lookup failure.
     expect(pending.walletSupportThreadId).toBeTruthy();
     await expect(service.endUnconfirmedCheckout({ orderId, userId, keepSelection: false })).rejects.toThrow();
-    await expect(review.openCase(orderId, randomUUID(), true)).rejects.toMatchObject({ status: 404 });
-    await Promise.all([review.openCase(orderId, userId, true), review.openCase(orderId, userId, true)]);
+    await expect(review.openCase(orderId, randomUUID(), 'charge_report')).rejects.toMatchObject({ status: 404 });
+    await Promise.all([review.openCase(orderId, userId, 'charge_report'), review.openCase(orderId, userId, 'charge_report')]);
     const threads = await db.select().from(schema.supportThreads).where(eq(schema.supportThreads.reservationId, id));
     expect(threads).toHaveLength(1);
     expect(threads[0]).toMatchObject({ priority: 'urgent', messageCount: 2 });

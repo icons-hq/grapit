@@ -555,7 +555,7 @@ interface ReservationDetailProps {
   isCheckingPayment?: boolean;
   paymentCheckedAt?: number;
   providerUnavailable?: boolean;
-  onReselectSeats?: () => void;
+  onReselectSeats?: (closeMissing?: true) => void;
   onChangePaymentMethod?: () => void | Promise<unknown>;
   isChangingPaymentMethod?: boolean;
   paymentChangeError?: string | null;
@@ -831,7 +831,7 @@ export function ReservationDetailView({
                 )}
               </div>
             )}
-            {progressGuidance.kind === 'payment-failed' && onReselectSeats && <Button onClick={onReselectSeats}>{getCheckoutCopy(locale).reselect}</Button>}
+            {progressGuidance.kind === 'payment-failed' && onReselectSeats && <Button onClick={() => onReselectSeats()}>{getCheckoutCopy(locale).reselect}</Button>}
             {canResumePayment && (
               <Button
                 type="button"

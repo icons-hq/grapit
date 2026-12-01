@@ -470,6 +470,13 @@
       "when": 1796092124126,
       "tag": "0066_wallet_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796101917423,
+      "tag": "0067_wallet_missing_since",
+      "breakpoints": true
     }
   ]
 }

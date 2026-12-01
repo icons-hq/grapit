@@ -141,7 +141,14 @@ export class PaymentController {
     @Body(new ZodValidationPipe(paymentBranchReleaseSchema)) body: PaymentBranchReleaseDto,
     @Request() req: { user: { id: string } },
   ) {
-    return this.walletRecovery.openCase(body.orderId, req.user.id, true);
+    return this.walletRecovery.openCase(body.orderId, req.user.id, 'charge_report');
+  }
+
+  @Post('wallet/close-missing')
+  @HttpCode(200)
+  closeMissingWallet(@Body(new ZodValidationPipe(paymentBranchReleaseSchema)) body: PaymentBranchReleaseDto,
+    @Request() req: { user: { id: string } }) {
+    return this.paymentService.closeMissingWallet({ orderId: body.orderId, userId: req.user.id });
   }
 
   @Post('virtual-account/close')

@@ -129,7 +129,7 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
           <p>{reservation.reservationNumber}</p>
           <PaymentRecoveryPanel reservation={reservation} locale={locale} onCheck={paymentCheck.check}
             checking={paymentCheck.checking} checkedAt={paymentCheck.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
-            onReselect={() => void checkoutRestart.restart(reservation, false)} changingMethod={checkoutRestart.restarting}
+            onReselect={closeMissing => void checkoutRestart.restart(reservation, false, closeMissing)} changingMethod={checkoutRestart.restarting}
             changeError={checkoutRestart.restartError} />
           <Button variant="outline" onClick={() => router.push(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale))}>
             {getCheckoutCopy(locale).tickets}
@@ -149,7 +149,7 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
             onChangePaymentMethod={() => checkoutRestart.restart(reservation)}
             isChangingPaymentMethod={checkoutRestart.restarting}
             paymentChangeError={checkoutRestart.restartError}
-            onReselectSeats={reservation.performanceId ? () => void checkoutRestart.restart(reservation, false) : undefined}
+            onReselectSeats={reservation.performanceId ? closeMissing => void checkoutRestart.restart(reservation, false, closeMissing) : undefined}
           />
         )}
       </main>

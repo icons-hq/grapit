@@ -1,4 +1,4 @@
-import { asyncWalletCheckout, walletRecoveryState } from '../payment/wallet-recovery-state.js';
+import { asyncWalletCheckout, canCloseMissingWallet, walletRecoveryState } from '../payment/wallet-recovery-state.js';
 import { matchingTicketCancelRows } from '../payment/toss-cancel-matcher.js';
 import { transactionFromCancelPost } from '../payment/toss-cancel-receipt.js';
 import { assertBookingVerificationComplete } from '../../common/booking-verification.js';
@@ -1669,6 +1669,7 @@ export class ReservationService {
         },
         walletState: walletRecoveryState,
         walletCheckedAt: reservations.walletCheckedAt,
+        canCloseAndRebook: canCloseMissingWallet,
         walletNextCheckAt: reservations.walletNextCheckAt,
         walletSupportThreadId: reservations.walletSupportThreadId,
         walletChargeReportedAt: reservations.walletChargeReportedAt,
@@ -1805,6 +1806,7 @@ export class ReservationService {
       ...(row.walletState && {
         walletState: row.walletState,
         walletReview: {
+          canCloseAndRebook: row.canCloseAndRebook === true,
           checkedAt: row.walletCheckedAt?.toISOString() ?? null,
           nextCheckAt: row.walletNextCheckAt?.toISOString() ?? null,
           supportOpened: Boolean(row.walletSupportThreadId),
