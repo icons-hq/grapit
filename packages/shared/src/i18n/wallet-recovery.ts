@@ -2,6 +2,10 @@ import type { SupportedLocale } from '../types/i18n.types';
 
 const messages = {
   ko: {
+    rebook_available: '예매 상세에서 이전 주문을 취소하고 다시 예매할 수 있습니다.',
+    buyer_closed: '고객 요청으로 이전 주문 종료', closeMissing: '이 주문 취소하고 다시 예매',
+    missing: '토스에서 이 주문의 결제 정보를 찾지 못했습니다. 지갑에 차감 내역이 있다면 먼저 신고해 주세요.',
+    lateCharge: '이전 주문이 나중에 승인되면 전액 자동 취소합니다. 취소가 반영될 때까지 지갑에 두 결제가 잠시 보일 수 있습니다.',
     finalizing: '결제 승인 · 발권 확인 중', ended: '결제 종료',
     checking: '결제 결과 확인 중', paid: '결제 완료', expired: '결제 만료',
     refund_pending: '미발권 결제 취소 처리 중', refunded: '미발권 결제 취소 완료',
@@ -13,6 +17,10 @@ const messages = {
     notice: '예매 상세에서 최신 상태와 가능한 조치를 확인해 주세요.',
   },
   en: {
+    rebook_available: 'You can close the previous order and book again from your booking details.',
+    buyer_closed: 'Previous order closed at your request', closeMissing: 'Cancel this order and book again',
+    missing: 'Toss has no payment record for this order. If your wallet shows a charge, report it first.',
+    lateCharge: 'We automatically reverse any later approval for the old order in full. Both charges may appear in your wallet until the reversal is posted.',
     finalizing: 'Payment approved · confirming booking', ended: 'Payment ended',
     checking: 'Checking payment result', paid: 'Payment complete', expired: 'Payment expired',
     refund_pending: 'Reversing unissued payment', refunded: 'Unissued payment reversed',
@@ -24,6 +32,10 @@ const messages = {
     notice: 'Open your booking for its current status and available actions.',
   },
   'zh-CN': {
+    rebook_available: '您可以在订单详情中取消原订单并重新预订。',
+    buyer_closed: '原订单已按您的要求关闭', closeMissing: '取消此订单并重新预订',
+    missing: 'Toss 未查到此订单的支付记录。如果钱包显示已扣款，请先反馈。',
+    lateCharge: '如果原订单之后支付成功，我们会自动全额撤销。在撤销到账前，钱包可能会暂时显示两笔扣款。',
     finalizing: '支付已批准，正在确认订单', ended: '支付已结束',
     checking: '正在核实支付结果', paid: '支付成功', expired: '支付已过期',
     refund_pending: '未出票款项正在撤销', refunded: '未出票款项已撤销',
@@ -35,6 +47,10 @@ const messages = {
     notice: '请打开订单详情，查看最新状态和可执行的操作。',
   },
   th: {
+    rebook_available: 'คุณสามารถยกเลิกคำสั่งซื้อเดิมและจองใหม่ได้จากหน้ารายละเอียดการจอง',
+    buyer_closed: 'ปิดคำสั่งซื้อเดิมตามคำขอของคุณแล้ว', closeMissing: 'ยกเลิกคำสั่งซื้อนี้และจองใหม่',
+    missing: 'Toss ไม่พบข้อมูลการชำระเงินของคำสั่งซื้อนี้ หากกระเป๋าเงินแสดงยอดหัก กรุณาแจ้งก่อน',
+    lateCharge: 'หากคำสั่งซื้อเดิมได้รับอนุมัติในภายหลัง เราจะยกเลิกยอดเต็มจำนวนโดยอัตโนมัติ กระเป๋าเงินอาจแสดงสองรายการชั่วคราวจนกว่ายอดจะปรับปรุง',
     finalizing: 'อนุมัติการชำระเงินแล้ว กำลังยืนยันการจอง', ended: 'การชำระเงินสิ้นสุดแล้ว',
     checking: 'กำลังตรวจสอบผลการชำระเงิน', paid: 'ชำระเงินสำเร็จ', expired: 'การชำระเงินหมดอายุ',
     refund_pending: 'กำลังยกเลิกยอดที่ยังไม่ได้ออกบัตร', refunded: 'ยกเลิกยอดที่ยังไม่ได้ออกบัตรแล้ว',

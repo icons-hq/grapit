@@ -291,7 +291,7 @@ export interface QrTicket {
   emailedAt?: string | null;
 }
 
-export type WalletRecoveryState = 'checking' | 'finalizing' | 'paid' | 'expired' | 'ended' | 'refund_pending' | 'refunded';
+export type WalletRecoveryState = 'checking' | 'finalizing' | 'paid' | 'expired' | 'ended' | 'buyer_closed' | 'refund_pending' | 'refunded';
 
 export interface ReservationListItem {
   walletState?: WalletRecoveryState | null;
@@ -315,6 +315,7 @@ export interface ReservationDetail extends ReservationListItem {
     nextCheckAt: string | null;
     supportOpened: boolean;
     chargeReported: boolean;
+    canCloseAndRebook?: boolean;
   };
   addonTicketItemId?: string;
   addonParentReservationId?: string;

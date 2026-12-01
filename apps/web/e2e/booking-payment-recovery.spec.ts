@@ -413,6 +413,42 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
+for (const purchase of ['seat', 'addon'] as const) {
+  test(`buyer closes a missing wallet ${purchase} order and retries from its own purchase scope`, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const now = Date.now();
+    const order = preparedOrder(now, {
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+      checkoutStartedAt: new Date(now - 40 * 60_000).toISOString(), paymentDeadlineAt: new Date(now - 30 * 60_000).toISOString(),
+      walletState: 'checking', walletReview: { checkedAt: new Date().toISOString(), nextCheckAt: null,
+        chargeReported: false, supportOpened: false, canCloseAndRebook: true },
+      ...(purchase === 'addon' ? { addonTicketItemId: 'parent-ticket', addonParentReservationId: 'parent-reservation' } : {}),
+    });
+    const calls = { prepare: 0, branch: 0 };
+    await mockResumedOrder(page, order, calls);
+    let closeCalls = 0, unlocks = 0;
+    await page.route('**/api/v1/payments/wallet/close-missing', async route => {
+      closeCalls++;
+      expect(route.request().postDataJSON()).toEqual({ orderId: ORDER_ID });
+      await fulfillJson(route, closeCalls === 1 ? 409 : 200, closeCalls === 1 ? {} : { ended: true, canKeepSelection: false });
+    });
+    await page.route('**/api/v1/**/unlock**', route => { unlocks++; return fulfillJson(route, 409, {}); });
+    await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
+    const close = page.getByRole('button', { name: '取消此订单并重新预订' });
+    await expect(close).toBeVisible();
+    await expect(page.getByText(/钱包可能会暂时显示两笔扣款/)).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath(`wallet-self-service-${purchase}.png`) });
+    await close.click();
+    await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+    await expect(close).toBeEnabled();
+    await close.click();
+    const expected = purchase === 'addon' ? '/zh-CN/mypage/reservations/parent-reservation'
+      : `/zh-CN/booking/${PERFORMANCE_ID}?showtimeId=${SHOWTIME_ID}`;
+    await expect(page).toHaveURL(url => url.pathname + url.search === expected);
+    expect(closeCalls).toBe(2); expect(unlocks).toBe(0); expect(calls).toEqual({ prepare: 0, branch: 0 });
+  });
+}
+
 test('wallet deadlines update in an open tab without a reload', async ({ page }) => {
   const now = Date.now();
   await page.clock.install({ time: now });

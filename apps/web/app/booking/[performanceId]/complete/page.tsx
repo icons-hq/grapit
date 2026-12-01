@@ -463,7 +463,7 @@ function CompletePageContent() {
     return <main className="mx-auto max-w-2xl px-4 py-10">
       <PaymentRecoveryPanel reservation={saved} locale={locale} onCheck={paymentCheck.check}
         checking={paymentCheck.checking} checkedAt={paymentCheck.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
-        onReselect={() => void checkoutRestart.restart(saved, false)} changingMethod={checkoutRestart.restarting}
+        onReselect={closeMissing => void checkoutRestart.restart(saved, false, closeMissing)} changingMethod={checkoutRestart.restarting}
         changeError={checkoutRestart.restartError} />
     </main>;
   }
@@ -532,7 +532,7 @@ function CompletePageContent() {
         onCheck={paymentCheck.check} checking={paymentCheck.checking}
         checkedAt={paymentRecovery.dataUpdatedAt} providerUnavailable={paymentCheck.providerUnavailable}
         onChangeMethod={() => checkoutRestart.restart(paymentRecovery.reservation!)}
-        onReselect={() => void checkoutRestart.restart(paymentRecovery.reservation!, false)}
+        onReselect={closeMissing => void checkoutRestart.restart(paymentRecovery.reservation!, false, closeMissing)}
         changingMethod={checkoutRestart.restarting} changeError={checkoutRestart.restartError} />
       <button className="w-full text-sm underline" onClick={() => router.replace(`${getLocalizedPathname('/mypage', locale)}?tab=reservations`)}>{completeCopy.checkReservations}</button>
     </main>;

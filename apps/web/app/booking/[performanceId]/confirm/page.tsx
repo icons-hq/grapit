@@ -685,7 +685,7 @@ function ConfirmPageContent() {
       <PaymentRecoveryPanel reservation={saved} locale={locale} onCheck={paymentCheck.check}
         checking={paymentCheck.checking} checkedAt={saved.walletState ? paymentCheck.checkedAt : recovery.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
         onChangeMethod={() => checkoutRestart.restart(saved)}
-        onReselect={() => void checkoutRestart.restart(saved, false)}
+        onReselect={closeMissing => void checkoutRestart.restart(saved, false, closeMissing)}
         changingMethod={checkoutRestart.restarting} changeError={checkoutRestart.restartError} />
       {(!saved.walletState || saved.walletState === 'checking' || saved.walletState === 'finalizing') && <CheckoutAmountSummary seats={saved.seats} addons={saved.addons ?? []} totalPrice={saved.totalAmount}
         quote={saved.paymentInfo?.providerChargeQuote ?? saved.providerChargeQuote} awaitingResult

@@ -28,7 +28,7 @@ export function PaymentRecoveryPanel({ reservation, locale, onCheck, checking = 
   checking?: boolean;
   checkedAt?: number;
   providerUnavailable?: boolean;
-  onReselect?: () => void;
+  onReselect?: (closeMissing?: true) => void;
   onChangeMethod?: () => void | Promise<unknown>;
   changingMethod?: boolean;
   changeError?: string | null;
@@ -78,12 +78,12 @@ export function PaymentRecoveryPanel({ reservation, locale, onCheck, checking = 
       {changeError && <p role="alert" className="text-sm text-amber-800">{changeError}</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Button disabled={checking || changingMethod || !onCheck} onClick={() => void onCheck?.()}>{checking ? copy.checking : copy.check}</Button>
-        {ended && onReselect ? <Button variant="outline" onClick={onReselect}>{checkoutCopy.reselect}</Button>
+        {ended && onReselect ? <Button variant="outline" onClick={() => onReselect()}>{checkoutCopy.reselect}</Button>
           : !approved && !ended ? <Button variant="outline" disabled={!canChangeMethod || changingMethod}
             onClick={() => void onChangeMethod?.()} aria-describedby={reasonId}>{changingMethod ? copy.ending : copy.changeMethod}</Button> : null}
       </div>
       {!approved && !ended && <p id={reasonId} className="text-sm text-muted-foreground">{canChangeMethod ? copy.changeAvailable : copy.changeBlocked}</p>}
-      {canChangeMethod && onReselect && <Button variant="ghost" disabled={changingMethod} onClick={onReselect}>{checkoutCopy.reselect}</Button>}
+      {canChangeMethod && onReselect && <Button variant="ghost" disabled={changingMethod} onClick={() => onReselect()}>{checkoutCopy.reselect}</Button>}
       <Link className="inline-block text-sm text-primary underline" href={getLocalizedPathname('/support', locale)}>{checkoutCopy.support}</Link>
     </section>
   );

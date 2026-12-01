@@ -19,7 +19,7 @@ type Props = {
   checking?: boolean;
   checkedAt?: number;
   providerUnavailable?: boolean;
-  onReselect?: () => void;
+  onReselect?: (closeMissing?: true) => void;
   changingMethod?: boolean;
   changeError?: string | null;
 };
@@ -38,7 +38,8 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
   const showStarted = useServerTimeReached(showtime);
   const deadlinePassed = useServerTimeReached(parseServerDeadline(reservation.paymentDeadlineAt));
   const futureShow = !reservation.showDateTime || (showtime !== null && !showStarted);
-  const canRebook = futureShow && (state === 'expired' || state === 'ended' || state === 'refunded') && onReselect;
+  const canRebook = futureShow && (state === 'expired' || state === 'ended' || state === 'buyer_closed' || state === 'refunded') && onReselect;
+  const canClose = futureShow && state === 'checking' && review?.canCloseAndRebook && !reported && !providerUnavailable && onReselect;
 
   async function reportCharge() {
     setReport('sending');
@@ -60,11 +61,16 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
       {report === 'error' && <p role="alert">{copy.reportError}</p>}
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => void onCheck?.()} disabled={!onCheck || checking}>{checking ? recovery.checking : recovery.check}</Button>
-        {state === 'checking' && !reported && <Button variant="outline" disabled={!reservation.tossOrderId || report === 'sending'}
-          onClick={() => void reportCharge()}>{copy.report}</Button>}
       </div>
     </>}
-    {canRebook && <Button onClick={onReselect} disabled={changingMethod}>
+    {canClose && <p>{copy.missing}</p>}
+    {(canClose || state === 'buyer_closed') && <p className="text-sm">{copy.lateCharge}</p>}
+    {(state === 'checking' || state === 'buyer_closed') && !reported && <Button variant="outline"
+      disabled={!reservation.tossOrderId || report === 'sending' || changingMethod} onClick={() => void reportCharge()}>{copy.report}</Button>}
+    {state === 'buyer_closed' && reported && <p role="status">{copy.reported}</p>}
+    {state === 'buyer_closed' && report === 'error' && <p role="alert">{copy.reportError}</p>}
+    {canClose && <Button onClick={() => onReselect?.(true)} disabled={changingMethod || checking || report === 'sending'}>{copy.closeMissing}</Button>}
+    {canRebook && <Button onClick={() => onReselect?.()} disabled={changingMethod}>
       {reservation.addonTicketItemId ? copy.retryAddon : copy.rebook}
     </Button>}
     {changeError && <p role="alert">{changeError}</p>}

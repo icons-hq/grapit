@@ -577,7 +577,7 @@ export const adminBookingTierStatsSchema = z.object({
 });
 
 export const reservationListItemSchema = z.object({
-  walletState: z.enum(['checking', 'finalizing', 'paid', 'expired', 'ended', 'refund_pending', 'refunded']).nullish(),
+  walletState: z.enum(['checking', 'finalizing', 'paid', 'expired', 'ended', 'buyer_closed', 'refund_pending', 'refunded']).nullish(),
   id: z.string().uuid('유효한 reservation ID가 필요합니다'),
   reservationNumber: z.string().min(1, '예매 번호가 필요합니다'),
   status: z.enum(['PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED', 'FAILED']),
@@ -597,6 +597,7 @@ export const reservationDetailSchema = reservationListItemSchema.extend({
   walletReview: z.object({
     checkedAt: z.string().datetime().nullable(), nextCheckAt: z.string().datetime().nullable(),
     supportOpened: z.boolean(), chargeReported: z.boolean(),
+    canCloseAndRebook: z.boolean().optional(),
   }).optional(),
   addonTicketItemId: z.string().uuid().optional(),
   addonParentReservationId: z.string().uuid().optional(),

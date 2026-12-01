@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 import { PaymentService } from './payment.service.js';
+import { TossPaymentError } from './toss-payments.client.js';
 
 function setup(overrides: Record<string, unknown> = {}, paymentKey: string | null = 'stored-key') {
   const reservation = { id: 'reservation', status: 'PENDING_PAYMENT', createdAt: new Date('2026-11-10T03:00:00Z'), checkoutStartedAt: new Date('2026-11-10T03:01:00Z'),
     checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' }, ...overrides };
   const chain = (rows: unknown[]) => ({ from: () => ({ where: vi.fn().mockResolvedValue(rows) }) });
-  const db = { select: vi.fn().mockReturnValueOnce(chain(overrides.missing ? [] : [reservation])).mockReturnValue(chain(paymentKey ? [{ paymentKey }] : [])), update: vi.fn() };
+  const db = { select: vi.fn().mockReturnValueOnce(chain(overrides.missing ? [] : [reservation])).mockReturnValue(chain(paymentKey ? [{ paymentKey }] : [])),
+    update: vi.fn(() => ({ set: () => ({ where: async () => {} }) })) };
   const toss = { queryPaymentByOrderId: vi.fn(),
     queryTransactions: vi.fn().mockResolvedValue([{ transactionKey: 'tx', paymentKey: 'found-key', orderId: 'order' }]),
     cancelPayment: vi.fn() };
@@ -62,14 +64,22 @@ describe('owner-scoped manual payment status check', () => {
     expect(reconcile).not.toHaveBeenCalled(); expect(release).not.toHaveBeenCalled();
     expect(toss.cancelPayment).not.toHaveBeenCalled(); expect(db.update).not.toHaveBeenCalled();
   });
-  it('reports a successful empty-ledger check without treating it as proof that an async checkout can end', async () => {
+  it('records an exact individual-MID miss only after a complete ledger check', async () => {
     const { service, toss, reconcile, release, db } = setup({}, null);
-    toss.queryPaymentByOrderId.mockRejectedValue({ code: 'NOT_FOUND_PAYMENT' });
+    toss.queryPaymentByOrderId.mockRejectedValue(new TossPaymentError('NOT_FOUND_PAYMENT', 'missing', 404));
     toss.queryTransactions.mockResolvedValue([{ transactionKey: 'other-tx', paymentKey: 'other-key', orderId: 'another-order' }]);
     await expect(service.checkPaymentStatus(request)).resolves.toEqual({ outcome: 'checked' });
     expect(reconcile).not.toHaveBeenCalled(); expect(release).not.toHaveBeenCalled();
-    expect(toss.cancelPayment).not.toHaveBeenCalled(); expect(db.update).not.toHaveBeenCalled();
+    expect(toss.cancelPayment).not.toHaveBeenCalled(); expect(db.update).toHaveBeenCalledTimes(1);
   });
+  it.each([new TossPaymentError('NOT_FOUND_MERCHANT', 'unknown merchant', 404),
+    new TossPaymentError('NOT_FOUND_PAYMENT', 'outage', 503), new Error('timeout')])(
+    'keeps an empty ledger unverified when the exact lookup is inconclusive', async error => {
+      const { service, toss, db } = setup({}, null);
+      toss.queryPaymentByOrderId.mockRejectedValue(error); toss.queryTransactions.mockResolvedValue([]);
+      expect(await service.checkPaymentStatus(request)).toEqual({ outcome: 'unavailable' });
+      expect(db.update).not.toHaveBeenCalled();
+    });
   it.each([
     [{ transactionKey: 'tx', orderId: 'order' }],
     [{ transactionKey: 'tx1', orderId: 'order', paymentKey: 'one' }, { transactionKey: 'tx2', orderId: 'order', paymentKey: 'two' }],

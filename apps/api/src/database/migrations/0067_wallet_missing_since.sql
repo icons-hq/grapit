@@ -1,0 +1,1 @@
+ALTER TABLE "reservations" ADD COLUMN "wallet_missing_since" timestamp with time zone;
