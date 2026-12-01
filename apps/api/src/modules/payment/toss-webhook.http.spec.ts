@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaymentWebhookController } from './payment-webhook.controller.js';
-import { PaymentService } from './payment.service.js';
+import { PaymentOrderBusyException, PaymentService } from './payment.service.js';
 import { TossPaymentsClient } from './toss-payments.client.js';
 import { TossWebhookGuard } from './toss-webhook.guard.js';
 
@@ -96,11 +96,37 @@ describe('Toss webhook HTTP acknowledgement', () => {
     expect(response.body).toMatchObject({ acknowledged: true, duplicate: true });
   });
 
+  it('returns HTTP 200 when a concurrent delivery completes the same event during the retry', async () => {
+    service.upsertAsyncPaymentProgress.mockRejectedValueOnce(new PaymentOrderBusyException());
+    service.recordWebhookEvent
+      .mockResolvedValueOnce({ state: 'inserted' })
+      .mockResolvedValueOnce({ state: 'duplicate-processed', processingResultCode: 'PAYMENT_STATUS_CHANGED_DONE_APPLIED' });
+
+    const response = await request(app.getHttpServer()).post('/payments/toss/webhook').agent(agent).send(event);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ acknowledged: true, duplicate: true });
+    expect(provider.queryPayment).toHaveBeenCalledTimes(1);
+    expect(service.markWebhookEventFailed).not.toHaveBeenCalled();
+  });
+
+  it('rechecks Toss after contention and acknowledges a superseded event without applying it again', async () => {
+    service.upsertAsyncPaymentProgress.mockRejectedValueOnce(new PaymentOrderBusyException());
+    provider.queryPayment
+      .mockResolvedValueOnce({ ...event.data, totalAmount: 382000 })
+      .mockResolvedValueOnce({ ...event.data, totalAmount: 382000, status: 'CANCELED' });
+
+    const response = await request(app.getHttpServer()).post('/payments/toss/webhook').agent(agent).send(event);
+    expect(response.status).toBe(200);
+    expect(response.body.processingResultCode).toBe('IGNORED_STALE_PROVIDER_STATE');
+    expect(service.upsertAsyncPaymentProgress).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a provider verification failure retryable instead of acknowledging it', async () => {
     provider.queryPayment.mockRejectedValue(new Error('Provider unavailable'));
     const response = await request(app.getHttpServer())
       .post('/payments/toss/webhook').agent(agent).send(event);
     expect(response.status).toBe(500);
+    expect(provider.queryPayment).toHaveBeenCalledTimes(1);
     expect(response.body).not.toHaveProperty('acknowledged', true);
   });
 

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { BadRequestException, Body, Controller, Headers, HttpCode, HttpStatus, Inject, Post, Req, UseGuards } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -5,6 +6,7 @@ import { Public } from '../../common/decorators/public.decorator.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import {
   type AsyncPaymentProgressSnapshot,
+  PaymentOrderBusyException,
   PaymentService,
   type TossWebhookRequestBody,
 } from './payment.service.js';
@@ -142,6 +144,19 @@ type TossWebhookRequest = {
   tossWebhookSecretScope?: 'overseas-card';
 };
 
+// The competing delivery normally finishes within a few hundred milliseconds.
+// Only an occupied initial lease is safe to retry here. A lost lease or any
+// provider/DB error must go through the normal failure and redelivery path.
+async function retryBusyPaymentOrder<T>(attempt: (canRetryBusy: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await attempt(true);
+  } catch (error) {
+    if (!(error instanceof PaymentOrderBusyException)) throw error;
+  }
+  await delay(300);
+  return attempt(false);
+}
+
 @Controller('payments/toss')
 export class PaymentWebhookController {
   constructor(
@@ -160,8 +175,13 @@ export class PaymentWebhookController {
     status: z.string().min(1), transactionKey: z.string().max(200).nullish(), createdAt: z.string().max(64).optional(),
   }))) body: { orderId: string; secret: string; status: string; transactionKey?: string | null; createdAt?: string }) {
     // DEPOSIT_CALLBACK has a flat body and its own per-payment secret. Never store the raw event.
-    await this.paymentService.syncVirtualAccount({ orderId: body.orderId, secret: body.secret,
-      ...(body.status === 'WAITING_FOR_DEPOSIT' ? { reversalNotice: { transactionKey: body.transactionKey, createdAt: body.createdAt } } : {}) });
+    await retryBusyPaymentOrder(() => this.paymentService.syncVirtualAccount({
+      orderId: body.orderId,
+      secret: body.secret,
+      ...(body.status === 'WAITING_FOR_DEPOSIT' ? {
+        reversalNotice: { transactionKey: body.transactionKey, createdAt: body.createdAt },
+      } : {}),
+    }));
     return { acknowledged: true };
   }
 
@@ -180,6 +200,15 @@ export class PaymentWebhookController {
     @Req() request?: TossWebhookRequest,
   ) {
     const webhook = this.withEventId(body, transmissionId);
+    return retryBusyPaymentOrder((canRetryBusy) =>
+      this.processDelivery(webhook, request?.tossWebhookSecretScope, canRetryBusy));
+  }
+
+  private async processDelivery(
+    webhook: TossWebhookRequestBody,
+    secretScope: TossWebhookRequest['tossWebhookSecretScope'],
+    canRetryBusy: boolean,
+  ) {
     const ledger = await this.paymentService.recordWebhookEvent(webhook);
 
     if (ledger.state === 'duplicate-processed') {
@@ -191,38 +220,7 @@ export class PaymentWebhookController {
     }
 
     try {
-      const verified = await this.withProviderVerifiedState(
-        webhook,
-        request?.tossWebhookSecretScope,
-      );
-      if (verified.stale) {
-        // An out-of-order delivery whose state the provider has already moved
-        // past is authentic but obsolete; the later event carries the outcome.
-        await this.paymentService.markWebhookEventProcessed(
-          webhook.eventId,
-          'IGNORED_STALE_PROVIDER_STATE',
-          verified.staleMessage,
-        );
-        return {
-          acknowledged: true,
-          duplicate: false,
-          processingResultCode: 'IGNORED_STALE_PROVIDER_STATE',
-        };
-      }
-      const {
-        webhook: providerVerifiedWebhook,
-        providerResponse,
-      } = verified;
-      const progress = await this.paymentService.findAsyncPaymentProgress(
-        this.requireWebhookOrderId(providerVerifiedWebhook),
-        this.requireWebhookPaymentKey(providerVerifiedWebhook),
-      );
-      const processingResult = await this.processEvent(
-        providerVerifiedWebhook,
-        progress,
-        providerResponse,
-      );
-
+      const processingResult = await this.processVerifiedWebhook(webhook, secretScope);
       await this.paymentService.markWebhookEventProcessed(
         webhook.eventId,
         processingResult.code,
@@ -235,6 +233,7 @@ export class PaymentWebhookController {
         processingResultCode: processingResult.code,
       };
     } catch (error) {
+      if (canRetryBusy && error instanceof PaymentOrderBusyException) throw error;
       const message = error instanceof Error ? error.message : 'webhook processing failed';
       await this.paymentService.markWebhookEventFailed(
         webhook.eventId,
@@ -243,6 +242,21 @@ export class PaymentWebhookController {
       );
       throw error;
     }
+  }
+
+  private async processVerifiedWebhook(
+    webhook: TossWebhookRequestBody,
+    secretScope: TossWebhookRequest['tossWebhookSecretScope'],
+  ): Promise<{ code: string; message?: string }> {
+    const verified = await this.withProviderVerifiedState(webhook, secretScope);
+    if (verified.stale) {
+      return { code: 'IGNORED_STALE_PROVIDER_STATE', message: verified.staleMessage };
+    }
+    const progress = await this.paymentService.findAsyncPaymentProgress(
+      this.requireWebhookOrderId(verified.webhook),
+      this.requireWebhookPaymentKey(verified.webhook),
+    );
+    return this.processEvent(verified.webhook, progress, verified.providerResponse);
   }
 
   private withEventId(
