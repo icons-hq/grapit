@@ -659,11 +659,11 @@ The `/field/check-in` web client keeps these device-side rules ([runbook](runboo
 
 Admin settlement uses `FinanceLedgerService` through `GET /admin/settlement/ledger` and `POST /admin/settlement/ledger/export`:
 
-- explicit event/showtime, KST approval or cancellation date range, and evidence cutoff;
-- original order, stored approved payment, completed/pending refunds, remaining tickets and retained fees;
-- saved provider charge/cancellation amounts in separate KRW and USD integer minor units;
+- event/showtime lifetime totals through the cutoff, or KST period activity by approval and refund completion, with opening and closing balances. The older approval/cancellation cohort queries are still available.
+- one payment row binds the order-price KRW figures to the original charge currency. Completed refunds reduce the balance. Pending refunds, valid tickets and additional products, and retained fees explain its composition.
+- provider amounts use integer won or cents internally. The screen and Korean exports show won or dollars.
 - optional current PG settlement reads by sold date or payout date, including cancelled payments and signed cancellation rows;
-- payment, ticket and provider CSVs from the same reader, with scope/time/currency, no buyer contact fields, reason and export audit.
+- the report and CSV use the same scoped rows. A preview version on the export request detects changed source records. Legacy cohort exports retain their original column names and units.
 
 Unknown amounts are nullable. Missing/failed PG evidence cannot become a successful zero result or a bank-deposit/closing confirmation. Legacy summary/reconciliation/export endpoints return authenticated HTTP 410 with migration guidance; their ambiguous monetary implementation is removed. Browser URLs are retained. See [ADR 0012](adr/0012-finance-evidence-ledger.md) and the [finance runbook](runbooks/finance-ledger-reconciliation.md). External bank evidence and finance-system integration remain separate.
 
