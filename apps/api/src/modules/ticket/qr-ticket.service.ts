@@ -6,6 +6,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -30,6 +31,7 @@ import {
 } from '../../database/schema/index.js';
 import { EmailService } from '../auth/email/email.service.js';
 import { QrReminderDeliveryStore } from './qr-reminder-delivery.js';
+import { EscrowDeliveryService } from '../payment/escrow-delivery.service.js';
 import { resolveTicketEmailDelivery } from './ticket-email-delivery.js';
 import { getPrimaryFrontendUrl } from '../../config/frontend-origins.js';
 import {
@@ -86,6 +88,7 @@ type ReservationIssueContext = {
 };
 
 type ReservationIssueContextWithTicketItems = ReservationIssueContext & {
+  knownNonEscrow: boolean;
   ticketItems: TicketItemIssueRecord[];
   activeTickets: TicketWithSeatRecord[];
 };
@@ -185,6 +188,7 @@ export class QrTicketService implements OnModuleInit {
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
     @Inject(PG_BOSS) private readonly pgBoss: PgBossContract,
+    @Optional() private readonly escrowDelivery?: EscrowDeliveryService,
   ) {
     this.reminderStore = new QrReminderDeliveryStore(db);
   }
@@ -318,10 +322,11 @@ export class QrTicketService implements OnModuleInit {
     let activeTickets = issueContext.activeTickets;
     let sendAfterIssue = false;
     const issuedTicketItemIds = new Set(activeTickets.map((ticket) => ticket.ticketItemId));
+    const missingQr = ticketItemsInOrder.some((item) => !issuedTicketItemIds.has(item.id));
 
     // Fast path stays lock-free. Only a missing credential takes the reservation
     // lock and a fresh snapshot in case cancellation committed after this read.
-    if (ticketItemsInOrder.some((ticketItem) => !issuedTicketItemIds.has(ticketItem.id))) {
+    if (missingQr) {
       const issued = await this.issueMissingTicketsUnderReservationLock(input);
       ticketItemsInOrder = issued.ticketItems;
       activeTickets = issued.activeTickets;
@@ -338,6 +343,8 @@ export class QrTicketService implements OnModuleInit {
     if (orderedTickets.some((ticket) => !ticket)) {
       throw new NotFoundException('QR 티켓을 찾을 수 없습니다');
     }
+    const escrowAttempt = missingQr && orderedTickets.length && !issueContext.knownNonEscrow
+      ? this.escrowDelivery?.onTicketsIssued(input.paymentId) : undefined;
 
     const scheduledTickets = await this.ensureSingleReminderSchedule(
       orderedTickets as TicketWithSeatRecord[],
@@ -348,7 +355,8 @@ export class QrTicketService implements OnModuleInit {
         this.logger.warn('Immediate booking email deferred to the delivery worker');
       });
     }
-    return Promise.all(scheduledTickets.map((ticket) => this.toQrTicket(ticket)));
+    const [qrTickets] = await Promise.all([Promise.all(scheduledTickets.map((ticket) => this.toQrTicket(ticket))), escrowAttempt]);
+    return qrTickets;
   }
 
   /**
@@ -804,6 +812,7 @@ export class QrTicketService implements OnModuleInit {
       showtimeId: first.showtimeId,
       showtimeAt: first.showtimeAt,
       ticketItems: rows.map((row) => row.ticketItem),
+      knownNonEscrow: first.knownNonEscrow,
       activeTickets: this.issueContextTickets(rows),
     };
   }
@@ -819,7 +828,7 @@ export class QrTicketService implements OnModuleInit {
   private async selectIssueContextRows(
     db: TicketReadDb,
     input: { reservationId: string; paymentId: string },
-  ): Promise<Array<ReservationIssueContext & { ticketItem: TicketItemIssueRecord; ticket: TicketRecord | null }>> {
+  ): Promise<Array<ReservationIssueContext & { knownNonEscrow: boolean; ticketItem: TicketItemIssueRecord; ticket: TicketRecord | null }>> {
     // The pooled fast path reuses compiled SQL. A locked re-read must stay on
     // its transaction's connection, with a new snapshot after acquiring SHARE.
     const query = db === this.db
@@ -834,6 +843,7 @@ export class QrTicketService implements OnModuleInit {
         reservationId: reservations.id,
         paymentId: payments.id,
         paymentStatus: payments.status,
+        knownNonEscrow: sql<boolean>`coalesce(${payments.providerMetadata}->>'useEscrow' = 'false', false)`,
         showtimeId: reservations.showtimeId,
         showtimeAt: showtimes.dateTime,
         ticketItem: {
@@ -870,7 +880,7 @@ export class QrTicketService implements OnModuleInit {
         ),
       )
       .orderBy(asc(ticketItems.createdAt), asc(ticketItems.id))
-      .prepare('qr-issue-context-v1');
+      .prepare('qr-issue-context-v2');
   }
 
   private async findActiveTicketsByTicketItemIds(

@@ -110,6 +110,14 @@ test('uses the shared BOOKING_ENABLED gate instead of a hardcoded true', () => {
   );
 });
 
+test('binds the domestic individual API secret only for the enabled escrow worker', () => {
+  const env = enabled => buildBackgroundWorkerJob({ ...validEnv, TOSS_ESCROW_DELIVERY_ENABLED: enabled })
+    .template.template.containers[0].env;
+  assert.equal(env('false').some(item => item.name === 'TOSS_ESCROW_SECRET_KEY'), false);
+  assert.equal(env('true').find(item => item.name === 'TOSS_ESCROW_SECRET_KEY').valueSource.secretKeyRef.secret, 'toss-escrow-secret-key');
+  assert.equal(env('true').find(item => item.name === 'TOSS_ESCROW_DELIVERY_ENABLED').value, 'true');
+});
+
 test('rejects drift-prone or unsafe deployment inputs', () => {
   assert.throws(
     () => buildBackgroundWorkerJob({ ...validEnv, VALKEY_MODE: 'pico' }),
