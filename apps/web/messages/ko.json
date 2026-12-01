@@ -414,7 +414,8 @@
       "signupComplete": "회원가입이 완료되었습니다. 이메일 인증을 진행해주세요.",
       "under14Blocked": "만 14세 미만은 가입할 수 없습니다",
       "temporaryError": "일시적인 오류가 발생했습니다. 잠시 후 다시 시도해주세요.",
-      "emailUnavailable": "이미 사용 중인 이메일입니다"
+      "emailUnavailable": "이 주소로는 가입할 수 없습니다.",
+      "emailUnavailableHelp": "기존 계정은 가입할 때 사용한 방법으로 로그인해 주세요. 탈퇴 후 다시 가입하려면 본인이 인증할 수 있는 다른 이메일을 입력해 주세요."
     },
     "social": {
       "kakaoButton": "카카오로 시작하기",
@@ -995,6 +996,7 @@
   "resetPassword": {
     "sentTitle": "비밀번호 재설정을 요청했습니다",
     "sentBody": "{email}로 비밀번호를 등록한 계정이라면 받은편지함과 스팸함에서 재설정 링크를 확인해 주세요.",
+    "signInHelp": "간편로그인으로 가입했다면 로그인 화면에서 처음 사용한 서비스를 선택해 주세요. 탈퇴한 계정에는 재설정 메일이 발송되지 않습니다.",
     "requestFailed": "요청을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "backToLogin": "로그인으로 돌아가기",
     "requestTitle": "비밀번호 찾기",

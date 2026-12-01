@@ -1,6 +1,8 @@
 'use client';
 
 import { useRef } from 'react';
+import Link from 'next/link';
+import { buildAuthRoute, resolveSafeReturnToFromSearch } from '@/lib/auth-return';
 import { useForm } from 'react-hook-form';
 import { useLocale } from 'next-intl';
 import { authFormResolver } from '@/lib/auth-validation';
@@ -113,7 +115,7 @@ export function SignupStep1({ onComplete, defaultValues }: SignupStep1Props) {
         <FormField
           control={form.control}
           name="email"
-          render={({ field }) => (
+          render={({ field, fieldState }) => (
             <FormItem>
               <FormLabel>
                 {authCopy.form.email} <span className="text-error">*</span>
@@ -138,6 +140,14 @@ export function SignupStep1({ onComplete, defaultValues }: SignupStep1Props) {
                 />
               </FormControl>
               <FormMessage />
+              {fieldState.error?.type === 'availability' && (
+                <div className="space-y-1 text-sm text-gray-700">
+                  <p>{authCopy.form.emailUnavailableHelp}</p>
+                  <Link className="inline-block text-primary underline underline-offset-4" href={buildAuthRoute('/auth/reset-password', authCopy.locale, {
+                    returnTo: resolveSafeReturnToFromSearch(window.location.search),
+                  })}>{authCopy.form.forgotPassword}</Link>
+                </div>
+              )}
             </FormItem>
           )}
         />

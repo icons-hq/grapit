@@ -324,6 +324,38 @@ describe('EmailService', () => {
       vi.useRealTimers();
     });
 
+    it.each([
+      { name: 'application_error', statusCode: null, message: 'Unable to fetch data. The request could not be resolved.' },
+      { name: 'internal_server_error', statusCode: 500, message: 'Internal server error.' },
+      { name: 'rate_limit_exceeded', statusCode: 429, message: 'Too many requests.' },
+    ])('retries the documented SDK error with a bounded call and the same idempotency key ($name)', async failure => {
+      const config = makeConfig({ RESEND_API_KEY: 'test', RESEND_FROM_EMAIL: 'noreply@example.test', NODE_ENV: 'test' });
+      const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
+      send.mockResolvedValueOnce({ data: null, error: failure }).mockResolvedValueOnce({ data: { id: 'receipt' }, error: null });
+      const promise = new EmailService(config).sendPasswordResetEmail('buyer@example.test', 'https://example.test/reset?token=test');
+      await vi.runAllTimersAsync();
+      expect(await promise).toEqual({ success: true, id: 'receipt' });
+      expect(send).toHaveBeenCalledTimes(2);
+      const [first, second] = send.mock.calls;
+      expect(first![1]).toMatchObject({ idempotencyKey: expect.stringMatching(/^password-reset\/[a-f0-9-]{36}$/), signal: expect.any(AbortSignal) });
+      expect(second![1].idempotencyKey).toBe(first![1].idempotencyKey);
+      expect(second![0]).toEqual(first![0]);
+    });
+
+    it('honors Retry-After within the request and leaves longer waits to the next request', async () => {
+      const config = makeConfig({ RESEND_API_KEY: 'test', RESEND_FROM_EMAIL: 'noreply@example.test', NODE_ENV: 'test' });
+      const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
+      const error = { name: 'rate_limit_exceeded', statusCode: 429, message: 'Too many requests' };
+      send.mockResolvedValueOnce({ data: null, error, headers: { 'retry-after': '1' } })
+        .mockResolvedValueOnce({ data: null, error, headers: { 'retry-after': '20' } });
+      const promise = new EmailService(config).sendPasswordResetEmail('buyer@example.test', 'https://example.test/reset?token=test');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await promise).toMatchObject({ success: false });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
     it('PROD retryable error: rate_limit_exceeded on attempt 1 → backoff → succeeds on attempt 2 (no Sentry capture)', async () => {
       const config = makeConfig({
         RESEND_API_KEY: 're_test_key',
