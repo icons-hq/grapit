@@ -1056,7 +1056,7 @@
   "privacyNotices": {
     "virtualTitle": "Virtual account payments and refund bank details",
     "virtualIssue": "When you choose a virtual account, Grabit receives the deposit bank, virtual account number, deadline and payment status from Toss Payments. Grabit shows these details in your booking and issues your ticket when the deposit is confirmed.",
-    "virtualRefund": "Grabit stores the refund bank, account number and account holder name you enter at checkout in encrypted form and sends these details to Toss Payments to process a refund. If you prefer not to provide a refund account, you can choose another payment method offered for the event. Article 3 below describes how long payment records are retained.",
+    "virtualRefund": "Grabit stores the refund bank, account number and account holder name you enter at checkout or correct in My Page in encrypted form and sends these details to Toss Payments to process a refund. If you prefer not to provide a refund account, you can choose another payment method offered for the event. Article 3 below describes how long payment records are retained.",
     "analytics": "2026-11-12 optional individual analytics and replay notice",
     "options": "Optional features notice, November 13, 2026: preference profiles and Google interest analytics each require separate consent. Google interest reports may use first-party analytics cookies together with Google advertising cookies/identifiers.",
     "google": "Google processing, transfers, cookies and opt-out/withdrawal options",

@@ -11,6 +11,7 @@ import { useRouter } from 'next/navigation';
 import { AuthGuard } from '@/components/auth/auth-guard';
 import { PaymentRecoveryPanel } from '@/components/booking/payment-recovery-panel';
 import { ReservationDetailView } from '@/components/reservation/reservation-detail';
+import { RefundAccountForm } from '@/components/reservation/refund-account-form';
 import {
   useReservationDetail,
   useCancelReservation,
@@ -41,10 +42,11 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
   const cancellationCopy = getCancellationCopy(locale);
 
   const parentId = reservation?.addonParentReservationId;
+  const correction = reservation?.refundTimeline?.accountCorrection;
   const showWalletDetail = Boolean(parentId && reservation?.walletState && reservation.walletState !== 'paid');
   useEffect(() => {
-    if (parentId && !showWalletDetail) router.replace(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale));
-  }, [parentId, showWalletDetail, router, locale]);
+    if (parentId && !showWalletDetail && !correction) router.replace(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale));
+  }, [parentId, showWalletDetail, correction, router, locale]);
 
   async function handleCancel(reason: string, expected?: CancellationExpectation) {
     try {
@@ -124,6 +126,8 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
           </div>
         )}
 
+        {reservation && correction && <RefundAccountForm key={correction.requestId} correction={correction} reservationId={id}
+          reservationNumber={reservation.reservationNumber} performanceTitle={reservation.performanceTitle} locale={locale} refresh={refetch} />}
         {reservation && showWalletDetail && <div className="space-y-4">
           <h1 className="text-xl font-semibold">{reservation.performanceTitle}</h1>
           <p>{reservation.reservationNumber}</p>

@@ -58,6 +58,7 @@ import {
 } from '../../database/schema/index.js';
 import { calculateTicketItemCancellationQuote } from '../cancellation/ticket-cancellation-policy.js';
 import { addonRefundProducts, prepareTicketAddonRefunds } from '../cancellation/ticket-addon-refunds.js';
+import { ACCOUNT_REQUIRED } from '../refund/refund-account-state.js';
 import type { TicketItemCancellationCommand } from '../../database/schema/ticket-items.js';
 import { toRefundTimeline, ticketItemRefundTimeline, reservationRefundTimeline, hasStoredZeroRefund, hasRestoredRefundRights, reservationProviderRefund, reservationCancellationRecovery } from '../cancellation/refund-timeline.js';
 import {
@@ -1542,6 +1543,10 @@ export class ReservationService {
           SELECT 1 FROM ${ticketItems}
           WHERE ${ticketItems.reservationId} = ${reservations.id} AND ${ticketItems.status} = 'cancelled'
         )`,
+        refundAccountRequired: sql<boolean>`EXISTS (SELECT 1 FROM refunds f WHERE f.status = 'failed' AND f.result_code = ${ACCOUNT_REQUIRED}
+          AND f.reservation_id IN (SELECT ${reservations.id} UNION ALL
+            SELECT child.id FROM ticket_items ti JOIN reservations child ON child.addon_ticket_item_id = ti.id
+            WHERE ti.reservation_id = ${reservations.id}))`,
         showtime: {
           dateTime: showtimes.dateTime,
         },
@@ -1586,6 +1591,7 @@ export class ReservationService {
         reservationNumber: row.reservation.reservationNumber,
         status: row.reservation.status as ReservationStatus,
         ...(row.walletState && { walletState: row.walletState }),
+        ...(row.refundAccountRequired && { refundAccountRequired: true }),
         isPartiallyCancelled: row.isPartiallyCancelled,
         performanceTitle: titles.get(row.performance.id)?.title ?? row.performance.title,
         posterUrl: row.performance.posterUrl,
@@ -1688,6 +1694,7 @@ export class ReservationService {
         addonRefundReceipts: sql<NonNullable<ReservationDetail['addonRefundReceipts']>>`(
           SELECT coalesce(jsonb_agg(jsonb_build_object(
             'reservationNumber', child.reservation_number, 'products', ${addonRefundProducts(sql`child.id`)},
+            'accountCorrectionReservationId', CASE WHEN f.status = 'failed' AND f.result_code = ${ACCOUNT_REQUIRED} THEN child.id END,
             'status', f.status, 'refundableAmount', (f.provider_metadata->'cancellationQuote'->>'refundableAmount')::int,
             'providerRefund', f.provider_metadata->'providerRefund') ORDER BY child.created_at, child.id), '[]'::jsonb)
           FROM ticket_items ti JOIN reservations child ON child.addon_ticket_item_id = ti.id

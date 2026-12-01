@@ -339,6 +339,17 @@ describe('TossPaymentsClient', () => {
     expect(snapshot.virtualAccount).not.toHaveProperty('refundReceiveAccount');
   });
 
+  it('compares the corrected holder with the original transaction without exposing either payer name', async () => {
+    const remote = { ...paidResponse, virtualAccount: { bankCode: '20', customerName: 'Original Buyer', depositorName: '김예매' } };
+    fetchMock.mockResolvedValue({ ok: true, json: async () => remote });
+    const result = await client.queryRefundAccountPayment(paidResponse.paymentKey, 'originalbuyer');
+    expect(result.matchesPayer).toBe(true);
+    expect(result.payment.virtualAccount).not.toHaveProperty('customerName');
+    expect(result.payment.virtualAccount).not.toHaveProperty('depositorName');
+    expect((await client.queryRefundAccountPayment(paidResponse.paymentKey, '김 예매')).matchesPayer).toBe(true);
+    expect((await client.queryRefundAccountPayment(paidResponse.paymentKey, 'Someone Else')).matchesPayer).toBe(false);
+  });
+
   it('queries Toss payment state with server-side secret auth', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,

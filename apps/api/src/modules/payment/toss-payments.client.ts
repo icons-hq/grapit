@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
-import { issueVirtualAccountMetadata, openRefundAccount, virtualAccountRefundConfigured, VIRTUAL_ACCOUNT_MID, type RefundAccount } from './virtual-account.js';
+import { issueVirtualAccountMetadata, openRefundAccount, sameRefundHolder, virtualAccountRefundConfigured, VIRTUAL_ACCOUNT_MID, type RefundAccount } from './virtual-account.js';
 
 /**
  * Upper bounds for Toss calls so a stalled provider cannot hold a confirm
@@ -85,6 +85,7 @@ export interface TossPaymentResponse {
   card?: { settlementStatus?: string | null; acquireStatus?: string | null } | null;
   transfer?: { settlementStatus?: string | null } | null;
   virtualAccount?: {
+    customerName?: string | null; depositorName?: string | null;
     settlementStatus?: string | null;
     bankCode?: string; accountNumber?: string; dueDate?: string;
     expired?: boolean; refundReceiveAccount?: { bankCode: string; accountNumber: string; holderName: string } | null;
@@ -497,6 +498,19 @@ export class TossPaymentsClient {
     paymentKey: string,
     options: TossPaymentRequestOptions = {},
   ): Promise<TossPaymentResponse> {
+    return minimizeVirtualAccountSnapshot(await this.fetchPayment(paymentKey, options));
+  }
+
+  /** Compare against the original buyer/depositor without returning their names in a snapshot. */
+  async queryRefundAccountPayment(paymentKey: string, holderName: string) {
+    const payment = await this.fetchPayment(paymentKey, {});
+    const account = payment.virtualAccount;
+    const matchesPayer = [account?.customerName, account?.depositorName].some(name =>
+      typeof name === 'string' && name.length > 0 && !/[*•]/.test(name) && sameRefundHolder(name, holderName));
+    return { payment: minimizeVirtualAccountSnapshot(payment), matchesPayer };
+  }
+
+  private async fetchPayment(paymentKey: string, options: TossPaymentRequestOptions): Promise<TossPaymentResponse> {
     const response = await fetch(
       `${this.baseUrl}/payments/${encodeURIComponent(paymentKey)}`,
       {
@@ -515,7 +529,7 @@ export class TossPaymentsClient {
     }
 
     // TODO: zod 스키마로 런타임 검증 추가 (현재는 타입 단언만 수행)
-    return minimizeVirtualAccountSnapshot(data as TossPaymentResponse);
+    return data as TossPaymentResponse;
   }
 
   private async escrowRequest<T>(path: string, schema: z.ZodType<T>, body?: {

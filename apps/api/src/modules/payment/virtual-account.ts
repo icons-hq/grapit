@@ -33,6 +33,11 @@ const bankDetails = z.object({
 
 export type RefundAccount = z.infer<typeof refundAccount>;
 
+export function sameRefundHolder(a: string, b: string) {
+  const normalize = (name: string) => name.normalize('NFKC').replace(/\s+/g, '').toUpperCase();
+  return normalize(a) === normalize(b);
+}
+
 export function getVirtualAccountDetails(metadata: unknown): PaymentInfo['virtualAccount'] {
   const parsed = z.object({ virtualAccount: bankDetails, depositReview: z.boolean().optional() }).safeParse(metadata);
   if (!parsed.success) return undefined;
@@ -64,16 +69,20 @@ export function issueVirtualAccountMetadata(payment: TossPaymentResponse, encode
   const response = payment.virtualAccount?.refundReceiveAccount;
   const refund = refundAccount.safeParse(response && { ...response, bank: response.bankCode });
   if (!details.success || !refund.success || typeof payment.secret !== 'string' || !payment.secret || payment.mId !== expectedMid) return null;
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', refundKey(encodedKey), iv);
-  cipher.setAAD(Buffer.from(payment.paymentKey));
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(refund.data), 'utf8'), cipher.final()]);
   return {
     virtualAccount: details.data,
     ...(typeof payment.useEscrow === 'boolean' ? { useEscrow: payment.useEscrow } : {}),
     depositSecretHash: createHash('sha256').update(payment.secret).digest('hex'),
-    sealedRefundAccount: [iv, cipher.getAuthTag(), ciphertext].map(part => part.toString('base64')).join('.'),
+    sealedRefundAccount: sealRefundAccount(refund.data, payment.paymentKey, encodedKey),
   };
+}
+
+export function sealRefundAccount(account: RefundAccount, paymentKey: string, encodedKey: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', refundKey(encodedKey), iv);
+  cipher.setAAD(Buffer.from(paymentKey));
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(refundAccount.parse(account)), 'utf8'), cipher.final()]);
+  return [iv, cipher.getAuthTag(), ciphertext].map(part => part.toString('base64')).join('.');
 }
 
 export function openRefundAccount(sealed: string, paymentKey: string, encodedKey: string): RefundAccount {

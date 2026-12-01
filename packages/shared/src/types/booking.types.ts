@@ -165,6 +165,7 @@ export type RefundTimelineState =
   | 'FAILED';
 
 export interface RefundTimeline {
+  accountCorrection?: { requestId: string; refundableAmount: number };
   operatorReview?: { lastAttemptAt: string; refundableAmount: number };
   currentState: RefundTimelineState;
   requestedAt: string;
@@ -294,6 +295,7 @@ export interface QrTicket {
 export type WalletRecoveryState = 'checking' | 'finalizing' | 'paid' | 'expired' | 'ended' | 'buyer_closed' | 'refund_pending' | 'refunded';
 
 export interface ReservationListItem {
+  refundAccountRequired?: boolean;
   walletState?: WalletRecoveryState | null;
   id: string;
   reservationNumber: string;

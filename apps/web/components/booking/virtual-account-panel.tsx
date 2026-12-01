@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import type { PaymentInfo, SupportedLocale } from '@grabit/shared';
+import { TOSS_BANKS, type PaymentInfo, type SupportedLocale } from '@grabit/shared';
 import { Button } from '@/components/ui/button';
 import { apiClient } from '@/lib/api-client';
 import { formatEventTimeWithKstAnchor } from '@/lib/i18n/format';
@@ -25,18 +25,6 @@ const copy = {
     bank: 'ธนาคาร', account: 'เลขบัญชี', amount: 'ยอดโอน', due: 'กำหนดโอนเงิน', elapsed: 'หมดเวลาโอนเงินแล้ว กำลังตรวจสอบยอด',
     close: 'ยกเลิกการจองที่ยังไม่ชำระ', confirm: 'ปิดบัญชีนี้และคืนที่นั่งหรือไม่', yes: 'ยืนยันการยกเลิก', back: 'ย้อนกลับ' },
 };
-// Toss Bank Codes (two-digit response codes).
-const banks: Record<string, [string, string]> = {
-  '02': ['KDB산업은행','KDB'], '03': ['IBK기업은행','IBK'], '06': ['KB국민은행','KB Kookmin'],
-  '07': ['Sh수협은행','Suhyup'], '11': ['NH농협은행','NH Nonghyup'], '12': ['지역농축협','Local Nonghyup'],
-  '20': ['우리은행','Woori'], '23': ['SC제일은행','Standard Chartered'], '27': ['씨티은행','Citibank'],
-  '31': ['iM뱅크','iM Bank'], '32': ['부산은행','Busan Bank'], '34': ['광주은행','Gwangju Bank'],
-  '35': ['제주은행','Jeju Bank'], '37': ['전북은행','Jeonbuk Bank'], '39': ['경남은행','Kyongnam Bank'],
-  '45': ['새마을금고','MG'], '48': ['신협','Credit Union'], '50': ['저축은행','Savings Bank'],
-  '64': ['산림조합','Forestry Cooperative'], '71': ['우체국','Korea Post'], '81': ['하나은행','Hana'],
-  '88': ['신한은행','Shinhan'], '89': ['케이뱅크','Kbank'], '90': ['카카오뱅크','KakaoBank'], '92': ['토스뱅크','Toss Bank'],
-};
-
 export function VirtualAccountPanel({ account, amount, locale, orderId, onCheck, checking, providerUnavailable }: {
   account: NonNullable<PaymentInfo['virtualAccount']>; amount: number; locale: SupportedLocale; orderId?: string | null;
   onCheck?: () => void | Promise<unknown>; checking: boolean; providerUnavailable: boolean;
@@ -65,7 +53,7 @@ export function VirtualAccountPanel({ account, amount, locale, orderId, onCheck,
     </section>;
   }
   const rows = [
-    [labels.bank, banks[account.bankCode]?.[locale === 'ko' ? 0 : 1] ?? account.bankCode],
+    [labels.bank, TOSS_BANKS[account.bankCode]?.[locale === 'ko' ? 0 : 1] ?? account.bankCode],
     [labels.account, account.accountNumber],
     [labels.amount, new Intl.NumberFormat(locale, { style: 'currency', currency: 'KRW' }).format(amount)],
     [labels.due, formatEventTimeWithKstAnchor(account.dueDate, locale, { includeLocalTime: false }).kst],

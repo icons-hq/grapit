@@ -15,6 +15,7 @@ import { quoteBuyerRefund } from '../cancellation/ticket-addon-refunds.js';
 import { calculateTicketItemCancellationQuote } from '../cancellation/ticket-cancellation-policy.js';
 import { restoreRejectedRefundRights } from '../cancellation/refund-rights-restoration.js';
 import { getVirtualAccountRefundReview } from '../cancellation/virtual-account-refund-review.js';
+import { ACCOUNT_REJECTIONS, ACCOUNT_REQUIRED, requiredRefundAccount, refundCommandStartedAt } from './refund-account-state.js';
 import { toRefundTimeline, hasRestoredRefundRights, REFUND_FOLLOW_UP_DELAY_MS } from '../cancellation/refund-timeline.js';
 export { toRefundTimeline } from '../cancellation/refund-timeline.js';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
@@ -237,6 +238,8 @@ export function isTransientRefundCancelFailure(error: unknown): boolean {
 
 export function getRefundErrorCode(error: unknown): string {
   if (isTossPaymentErrorLike(error)) {
+    if (error instanceof TossPaymentError && ACCOUNT_REJECTIONS.some(code => code === error.code)
+      && ((error.httpStatus ?? 0) >= 500 || /점검|maintenance/i.test(error.message))) return 'PROVIDER_ERROR';
     return error.code;
   }
 
@@ -375,7 +378,7 @@ export async function sendRefundCancelRetryJob(
   logger: Pick<Logger, 'warn' | 'error'>,
   refundId: string,
   retryCount: number,
-  options: { startAfter?: Date } = {},
+  options: { startAfter?: Date; singletonKey?: string } = {},
 ): Promise<string | null> {
   if (!pgBoss?.isAvailable) {
     logger.warn(`pg-boss unavailable. refund-cancel-retry job skipped for refundId=${refundId}`);
@@ -392,7 +395,7 @@ export async function sendRefundCancelRetryJob(
       { refundId, attempt },
       {
         startAfter,
-        singletonKey: refundId,
+        singletonKey: options.singletonKey ?? refundId,
         retryLimit: REFUND_CANCEL_JOB_RETRY_LIMIT,
         retryBackoff: true,
         retryDelay: 60,
@@ -634,6 +637,7 @@ export class RefundService {
     context: Pick<ReservationRefundContext, 'ticketItems'>,
     refund: RefundRecord,
   ): string | null {
+    if (requiredRefundAccount(refund)) return '구매자가 마이페이지에서 환불계좌를 정정하면 기존 환불을 재개합니다.';
     const quote = getStoredCancellationQuote(refund);
     const amountSnapshot = getRefundProviderMetadata(refund.providerMetadata).providerRefund;
     if (!quote || !amountSnapshot) {
@@ -1103,7 +1107,7 @@ export class RefundService {
 
     const untouched = !hasProviderCancelForCommand(current, command);
     if (untouched && hasUnchangedCancellationBalance(current, amountSnapshot)) {
-      if (Date.now() - refund.requestedAt.getTime() < REFUND_CANCEL_POST_WINDOW_MS) {
+      if (Date.now() - refundCommandStartedAt(refund).getTime() < REFUND_CANCEL_POST_WINDOW_MS) {
         const reopened = await this.reopenFailedRefund(refund, actor, 'sent_to_pg');
         return this.runProviderCancelAttempt(context, reopened, quote, reason, actor);
       }
@@ -2073,6 +2077,7 @@ export class RefundService {
         providerMetadata: sql`coalesce(${refunds.providerMetadata}, '{}'::jsonb) || ${JSON.stringify(values.providerMetadata)}::jsonb`,
       } : {}) })
       .where(and(eq(refunds.id, refundId), ne(refunds.status, 'completed'),
+        sql`${refunds.resultCode} IS DISTINCT FROM ${ACCOUNT_REQUIRED}`,
         sql`${refunds.providerMetadata}->>'rightsRestoredAt' IS NULL`,
         expectedIdempotencyKey ? sql`${refunds.providerMetadata}->'cancelRequest'->'options'->>'idempotencyKey' = ${expectedIdempotencyKey}` : undefined))
       .returning();

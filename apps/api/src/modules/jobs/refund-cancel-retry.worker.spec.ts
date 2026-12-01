@@ -396,7 +396,7 @@ describe('RefundCancelRetryWorker', () => {
 
     expect(result.status).toBe('failed');
     expect(restoreSpy).not.toHaveBeenCalled();
-    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }));
+    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }), context.refund.retryCount);
   });
 
   it('stops resending a frozen command after the provider idempotency window and records it apart from a balance mismatch', async () => {
@@ -430,7 +430,7 @@ describe('RefundCancelRetryWorker', () => {
     expect(result.status).toBe('failed');
     expect(tossPaymentsClient.cancelPayment).not.toHaveBeenCalled();
     expect(restoreSpy).not.toHaveBeenCalled();
-    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: REFUND_RETRY_WINDOW_EXPIRED_CODE }));
+    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: REFUND_RETRY_WINDOW_EXPIRED_CODE }), context.refund.retryCount);
     expect(updates).toEqual([expect.objectContaining({
       status: 'failed',
       resultCode: 'REFUND_RETRY_WINDOW_EXPIRED',
@@ -455,7 +455,7 @@ describe('RefundCancelRetryWorker', () => {
 
     expect(result.status).toBe('failed');
     expect(tossPaymentsClient.cancelPayment).not.toHaveBeenCalled();
-    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }));
+    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }), context.refund.retryCount);
   });
 
   it('uses a long backoff and surfaces attention after repeated ambiguous attempts', () => {
@@ -857,7 +857,7 @@ describe('RefundCancelRetryWorker', () => {
     });
     expect(tossPaymentsClient.cancelPayment).not.toHaveBeenCalled();
     expect(processingSpy).not.toHaveBeenCalled();
-    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }));
+    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'BALANCE_RECONCILIATION_REQUIRED' }), context.refund.retryCount);
     expect(result.status).toBe('failed');
   });
 
@@ -983,7 +983,7 @@ describe('RefundCancelRetryWorker stale refund recovery', () => {
     const result = await worker.handleJob({ refundId: 'refund-1', attempt: 1 });
 
     expect(result.status).toBe('failed');
-    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'CANCEL_COMMAND_UNAVAILABLE' }));
+    expect(finalFailureSpy).toHaveBeenCalledWith('refund-1', expect.objectContaining({ code: 'CANCEL_COMMAND_UNAVAILABLE' }), context.refund.retryCount);
     expect(tossPaymentsClient.queryPayment).not.toHaveBeenCalled();
     expect(tossPaymentsClient.cancelPayment).not.toHaveBeenCalled();
   });

@@ -1056,7 +1056,7 @@
   "privacyNotices": {
     "virtualTitle": "虚拟账户付款和退款账户信息",
     "virtualIssue": "选择虚拟账户付款时，Grabit 会从 Toss Payments 获取收款银行、虚拟账号、入账期限及支付状态，展示在订单中，并于确认入账后出票。",
-    "virtualRefund": "Grabit 加密保存您在付款时填写的退款银行、账号及户名，并在取消时交给 Toss Payments 办理退款。如不愿提供退款账户，可选择该演出提供的其他付款方式。支付记录保存期限见下文第3条。",
+    "virtualRefund": "Grabit 加密保存您在付款时填写或在个人中心更正的退款银行、账号及户名，并在取消时交给 Toss Payments 办理退款。如不愿提供退款账户，可选择该演出提供的其他付款方式。支付记录保存期限见下文第3条。",
     "analytics": "2026年11月12日个人分析与会话回放告知及设置",
     "options": "2026年11月13日可选功能告知。偏好档案与 Google 兴趣分析须分别同意。Google 兴趣报告可能结合使用本站分析 Cookie 及 Google 广告 Cookie 或标识。",
     "google": "Google 数据处理、跨境传输、Cookie 及拒绝和撤回方式",
