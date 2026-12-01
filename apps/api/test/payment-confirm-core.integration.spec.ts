@@ -29,6 +29,7 @@ import {
   type PgBossContract,
 } from '../src/modules/jobs/pgboss.provider.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
+import { PaymentWebhookController } from '../src/modules/payment/payment-webhook.controller.js';
 import { PaymentConfirmReconcileWorker } from '../src/modules/reservation/payment-confirm-reconcile.worker.js';
 import {
   PAYMENT_CONFIRM_RECONCILE_JOB,
@@ -194,7 +195,7 @@ describe('Payment confirm core — PostgreSQL', () => {
     await service.confirmAndCreateReservation(dto, userId);
     await service.confirmAndCreateReservation(dto, userId);
     expect(toss.confirmPayment).toHaveBeenCalledTimes(lostConfirmReply ? 2 : 1);
-    const lease = { acquirePaymentConfirmLock: async () => true, refreshPaymentConfirmLock: async () => true,
+    const lease = { acquirePaymentConfirmLock: vi.fn(async () => true), refreshPaymentConfirmLock: async () => true,
       releasePaymentConfirmLock: async () => true };
     const qr = new QrTicketService(db, new ConfigService({ QR_TICKET_SECRET: 'isolated-test-signing-secret-at-least-32-characters',
       QR_TICKET_SECRET_VERSION: 'test-v1', FRONTEND_URL: 'https://example.test' }), new JwtService(),
@@ -209,8 +210,66 @@ describe('Payment confirm core — PostgreSQL', () => {
         .where(eq(schema.tickets.reservationId, reservation.id));
       return { pay: pay!, order: order!, seat: seat!, items, credentials };
     };
-    return { key, userId, orderId, paymentKey, response, toss, sync, read, reservation };
+    return { key, userId, orderId, paymentKey, response, toss, sync, read, reservation, lease };
   }
+
+  it('acknowledges a deposit webhook after brief contention and preserves the verification window', async () => {
+    const { sync, toss, response, lease, read, orderId, paymentKey } = await issuedDeposit();
+    response.status = 'DONE';
+    const depositHasLease = Promise.withResolvers<void>();
+    const webhookContended = Promise.withResolvers<void>();
+    toss.queryPayment.mockImplementationOnce(async () => {
+      depositHasLease.resolve();
+      await webhookContended.promise;
+      return { ...response, secret: null };
+    });
+    lease.acquirePaymentConfirmLock.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      webhookContended.resolve();
+      return false;
+    });
+    const controller = new PaymentWebhookController(sync, toss as never);
+    const eventId = randomUUID();
+    const event = { eventType: 'PAYMENT_STATUS_CHANGED' as const, eventId, data: { orderId, paymentKey, status: 'DONE' } };
+
+    const deposit = controller.handleDepositCallback({ orderId, secret: response.secret, status: 'DONE' });
+    await depositHasLease.promise;
+    const results = await Promise.all([deposit, controller.handleTossWebhook(event)]);
+    expect(results).toMatchObject([
+      { acknowledged: true },
+      { acknowledged: true, processingResultCode: 'VIRTUAL_ACCOUNT_VERIFYING_DEPOSIT' },
+    ]);
+    expect(lease.acquirePaymentConfirmLock).toHaveBeenCalledTimes(3);
+    expect(await read()).toMatchObject({ order: { status: 'PENDING_PAYMENT' }, items: [], credentials: [] });
+    // A concurrent failed delivery of the same event cannot replace its committed result.
+    await sync.markWebhookEventFailed(eventId, 'PROCESSING_FAILED', 'late failure');
+    await expect(controller.handleTossWebhook(event)).resolves.toMatchObject({
+      duplicate: true, processingResultCode: 'VIRTUAL_ACCOUNT_VERIFYING_DEPOSIT',
+    });
+  });
+
+  it('acknowledges an expired payment webhook after brief contention and leaves a persistent conflict retryable', async () => {
+    const { reservation } = await pendingOrder({ showtimeAt: new Date('2099-01-01') });
+    const data = { orderId: reservation.tossOrderId!, paymentKey: randomUUID(), status: 'EXPIRED' };
+    const event = { eventType: 'PAYMENT_STATUS_CHANGED' as const, eventId: randomUUID(), data };
+    const provider = { queryPayment: vi.fn().mockResolvedValue({ ...data, method: '카드', totalAmount: 52000, currency: 'KRW' }) };
+    const lease = { acquirePaymentConfirmLock: vi.fn(async () => false), refreshPaymentConfirmLock: vi.fn(async () => true),
+      releasePaymentConfirmLock: vi.fn(async () => undefined) };
+    const service = new PaymentService(db, undefined, undefined, provider as never, undefined, undefined, lease as never);
+    const controller = new PaymentWebhookController(service, provider as never);
+    const ledger = async () => (await db.select().from(schema.paymentWebhookEvents)
+      .where(eq(schema.paymentWebhookEvents.eventId, event.eventId)))[0]!;
+
+    await expect(controller.handleTossWebhook(event)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(await ledger()).toMatchObject({ processingResultCode: 'PROCESSING_FAILED', processedAt: null });
+    expect(lease.releasePaymentConfirmLock).not.toHaveBeenCalled();
+    expect(lease.acquirePaymentConfirmLock).toHaveBeenCalledTimes(2);
+
+    lease.acquirePaymentConfirmLock.mockResolvedValue(true).mockResolvedValueOnce(false);
+    await expect(controller.handleTossWebhook(event)).resolves.toMatchObject({ acknowledged: true });
+    expect(await ledger()).toMatchObject({ processedAt: expect.any(Date) });
+    expect((await db.select().from(payments).where(eq(payments.reservationId, reservation.id)))[0]?.status).toBe('EXPIRED');
+    expect(lease.releasePaymentConfirmLock).toHaveBeenCalledTimes(1);
+  });
 
   it('recovers the original secret using the same confirm idempotency key after a lost issuance reply', async () => {
     const { sync, read, orderId, response, toss } = await issuedDeposit(true);

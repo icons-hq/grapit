@@ -367,6 +367,9 @@ type PaymentStatusPartialCancelTicketItemCancellation = {
   cancelReason?: string;
 };
 
+/** The initial order lease is held by another request. No locked work has started. */
+export class PaymentOrderBusyException extends ServiceUnavailableException {}
+
 @Injectable()
 export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
@@ -1302,7 +1305,7 @@ export class PaymentService {
       }
       return expired ? 'EXPIRED' : refundedDeposit ? 'CANCELED' : state.status;
     });
-    if (!result.acquired) throw new ServiceUnavailableException('가상계좌 상태를 확인 중입니다.');
+    if (!result.acquired) throw new PaymentOrderBusyException('가상계좌 상태를 확인 중입니다.');
     return result.value;
   }
 
@@ -1755,7 +1758,7 @@ export class PaymentService {
     const result = await this.withPaymentOrderLease(orderId, (assertLease) =>
       this.upsertAsyncPaymentProgressLocked(payload, paymentStatus, asyncStatus, assertLease));
     if (!result.acquired) {
-      throw new ServiceUnavailableException('결제 확인이 이미 진행 중입니다.');
+      throw new PaymentOrderBusyException('결제 확인이 이미 진행 중입니다.');
     }
     return result.value;
   }
@@ -3927,7 +3930,7 @@ export class PaymentService {
     const leased = await this.withPaymentOrderLease(orderId, () =>
       this.recordCompensationCancelAbortedLocked(orderId, paymentKey, cancelRequestId));
     if (!leased.acquired) {
-      throw new ServiceUnavailableException('결제 확인이 이미 진행 중입니다.');
+      throw new PaymentOrderBusyException('결제 확인이 이미 진행 중입니다.');
     }
     return leased.value;
   }
@@ -4700,7 +4703,7 @@ export class PaymentService {
           processingResultMessage,
         ),
       })
-      .where(eq(paymentWebhookEvents.eventId, eventId));
+      .where(and(eq(paymentWebhookEvents.eventId, eventId), isNull(paymentWebhookEvents.processedAt)));
   }
 
   private truncateWebhookProcessingMessage(message?: string): string | null {
