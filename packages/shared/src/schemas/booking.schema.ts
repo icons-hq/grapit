@@ -143,6 +143,7 @@ export const paymentMethodSchema = z.object({
 });
 
 export const refundTimelineSchema = z.object({
+  accountCorrection: z.object({ requestId: z.string().uuid(), refundableAmount: z.number().int().positive() }).optional(),
   operatorReview: z.object({ lastAttemptAt: isoDatetime('최근 환불 요청 시각'), refundableAmount: z.number().int().nonnegative() }).optional(),
   currentState: z.enum([
     'REQUESTED',
@@ -192,6 +193,7 @@ const buyerRefundSummarySchema = z.object({
 export type BuyerRefundSummary = z.infer<typeof buyerRefundSummarySchema>;
 
 const addonRefundReceiptSchema = z.object({
+  accountCorrectionReservationId: z.string().uuid().nullable().optional(),
   reservationNumber: z.string(), products: addonRefundProductsSchema,
   status: z.enum(['requested', 'sent_to_pg', 'processing_at_pg', 'completed', 'failed']).nullable(),
   refundableAmount: z.number().int().nonnegative().nullable(),
@@ -577,6 +579,7 @@ export const adminBookingTierStatsSchema = z.object({
 });
 
 export const reservationListItemSchema = z.object({
+  refundAccountRequired: z.boolean().optional(),
   walletState: z.enum(['checking', 'finalizing', 'paid', 'expired', 'ended', 'buyer_closed', 'refund_pending', 'refunded']).nullish(),
   id: z.string().uuid('유효한 reservation ID가 필요합니다'),
   reservationNumber: z.string().min(1, '예매 번호가 필요합니다'),

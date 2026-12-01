@@ -1,6 +1,7 @@
 import type { RefundTimeline, RefundPreviewResponse, ReservationDetail } from '@grabit/shared';
 import type { refunds, ticketItems } from '../../database/schema/index.js';
 import { getVirtualAccountRefundReview } from './virtual-account-refund-review.js';
+import { requiredRefundAccount } from '../refund/refund-account-state.js';
 type RefundRecord = typeof refunds.$inferSelect;
 type RefundStateMachineStatus = RefundRecord['status'];
 export const REFUND_FOLLOW_UP_DELAY_MS = 3 * 24 * 60 * 60 * 1000;
@@ -22,6 +23,9 @@ const REFUND_TIMELINE_STATE_MAP: Record<
 };
 
 export function toRefundTimeline(refund: RefundRecord, now: Date = new Date()): RefundTimeline {
+  const correction = requiredRefundAccount(refund);
+  if (correction) return { currentState: 'REQUESTED', requestedAt: refund.requestedAt.toISOString(),
+    accountCorrection: { requestId: correction.id, refundableAmount: correction.amount }, customerServiceCtaVisible: false };
   const review = getVirtualAccountRefundReview(refund);
   if (review) {
     return { currentState: 'REQUESTED', requestedAt: review.requestedAt,

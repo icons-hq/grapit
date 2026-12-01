@@ -70,7 +70,7 @@ export function useReservationDetail(id: string) {
     refetchInterval: ({ state: { data } }) => {
       if (data?.walletState === 'refund_pending') return 10000;
       if (data?.status === 'PENDING_PAYMENT') return 3000;
-      const parentPending = data?.refundTimeline && !data.refundTimeline.operatorReview && ['REQUESTED', 'SENT_TO_PG', 'PROCESSING_AT_PG'].includes(data.refundTimeline.currentState);
+      const parentPending = data?.refundTimeline && !data.refundTimeline.operatorReview && !data.refundTimeline.accountCorrection && ['REQUESTED', 'SENT_TO_PG', 'PROCESSING_AT_PG'].includes(data.refundTimeline.currentState);
       const addonPending = data?.addonRefundReceipts?.some(({ status }) =>
         status === null ? data.status === 'CANCELLED' : ['requested', 'sent_to_pg', 'processing_at_pg'].includes(status));
       if (parentPending || addonPending) return 10000;

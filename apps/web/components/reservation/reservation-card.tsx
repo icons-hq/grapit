@@ -7,6 +7,7 @@ import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
 import { getClientLocale } from '@/lib/i18n/client-copy';
 import { getVisibleCopy, type VisibleCopy } from '@/lib/i18n/visible-copy';
 import { getWalletRecoveryCopy } from '@grabit/shared';
+import { refundAccountAction } from '@/lib/booking/refund-account-copy';
 import type { ReservationListItem, ReservationStatus } from '@grabit/shared';
 
 const STATUS_CONFIG: Record<
@@ -68,7 +69,7 @@ export function ReservationCard({ reservation }: ReservationCardProps) {
   const locale = getClientLocale();
   const copy = getVisibleCopy(locale);
   const statusConfig = STATUS_CONFIG[reservation.status];
-  const statusLabel = reservation.isPartiallyCancelled
+  const statusLabel = reservation.refundAccountRequired ? refundAccountAction(locale) : reservation.isPartiallyCancelled
     ? copy.reservation.status.partiallyCancelled
     : reservation.walletState ? getWalletRecoveryCopy(locale)[reservation.walletState] : copy.reservation.status[statusConfig.labelKey];
   const dateFormatted = formatDate(reservation.showDateTime, locale);
@@ -116,7 +117,7 @@ export function ReservationCard({ reservation }: ReservationCardProps) {
               <p className="truncate text-base font-semibold text-gray-900">
                 {reservation.performanceTitle}
               </p>
-              <Badge className={reservation.isPartiallyCancelled ? 'bg-amber-50 text-amber-800 border-transparent' : statusConfig.className}>
+              <Badge className={reservation.refundAccountRequired || reservation.isPartiallyCancelled ? 'bg-amber-50 text-amber-800 border-transparent' : statusConfig.className}>
                 {statusLabel}
               </Badge>
             </div>

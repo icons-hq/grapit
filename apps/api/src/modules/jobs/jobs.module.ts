@@ -9,17 +9,21 @@ import { CancelledSeatReleaseWorker } from './cancelled-seat-release.worker.js';
 import { PendingPaymentExpirationWorker } from './pending-payment-expiration.worker.js';
 import { PgbossModule } from './pgboss.module.js';
 import { RefundCancelRetryWorker } from './refund-cancel-retry.worker.js';
+import { RefundAccountCorrectionService } from '../refund/refund-account-correction.service.js';
+import { EmailModule } from '../auth/email/email.module.js';
 
 @Module({
   controllers: [DepositVerificationController],
-  imports: [PrewarmModule, PgbossModule, PaymentModule, CancellationModule, BookingModule],
+  imports: [PrewarmModule, PgbossModule, PaymentModule, CancellationModule, BookingModule, EmailModule],
   providers: [
+    RefundAccountCorrectionService,
     AsyncDoneCompensationRecoveryWorker,
     CancelledSeatReleaseWorker,
     PendingPaymentExpirationWorker,
     RefundCancelRetryWorker,
   ],
   exports: [
+    RefundAccountCorrectionService,
     CancelledSeatReleaseWorker,
     PendingPaymentExpirationWorker,
     RefundCancelRetryWorker,

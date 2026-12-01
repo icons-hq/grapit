@@ -212,6 +212,49 @@ test.describe('phase26 QR visibility', () => {
     await expectNoRawSecrets(page);
   });
 
+  for (const width of [390, 1280]) {
+    test('buyer corrects a rejected refund account at ' + width + 'px', async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await enableBooking(page);
+      await mockAuthenticatedSession(page);
+      const requestId = '0f590b4d-31f6-40b3-965e-8bc730c90d11';
+      const errors: string[] = [];
+      page.on('pageerror', e => errors.push(e.message));
+      let submissions = 0;
+      await page.route(/\/api\/v1\/reservations\/phase26-qr-reservation(?:\?.*)?$/, route => route.fulfill({
+        json: createReservationDetail({ paymentMethod: 'VIRTUAL_ACCOUNT',
+          qrTicket: { ...createReservationDetail().qrTicket, status: 'REVOKED', token: null },
+          ticketItems: createReservationDetail().ticketItems.map(item => ({ ...item, status: 'CANCELLATION_PENDING', qrCredential: null })),
+          refundTimeline: { currentState: submissions ? 'SENT_TO_PG' : 'REQUESTED', requestedAt: '2026-05-21T05:00:00.000Z',
+            customerServiceCtaVisible: false, ...(!submissions && { accountCorrection: { requestId, refundableAmount: 382000 } }) } }),
+      }));
+      await page.route('**/api/v1/reservations/phase26-qr-reservation/refund/account', route => {
+        expect(route.request().postDataJSON()).toEqual({ requestId, bank: '20', accountNumber: '1234567890', holderName: '테스트' });
+        submissions++;
+        return route.fulfill({ json: { accepted: true } });
+      });
+      await page.goto('/mypage/reservations/phase26-qr-reservation');
+      const title = page.getByRole('heading', { name: '환불계좌 확인이 필요합니다' });
+      await expect(title).toBeInViewport();
+      await expect(page.locator('[data-analytics-private]').filter({ has: title })).toContainText('382,000');
+      expect(await page.locator('html').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.screenshot({ path: test.info().outputPath('refund-account-' + width + '.png') });
+      await page.getByRole('combobox', { name: '은행', exact: true }).selectOption('20');
+      await page.getByLabel('예금주명').fill('테스트');
+      await page.getByLabel('계좌번호', { exact: true }).fill('123-456-7890');
+      await page.getByLabel('계좌번호 다시 입력').fill('1234567891');
+      const submit = page.getByRole('button', { name: '계좌 정정하고 환불 재개' });
+      await submit.click();
+      await expect(page.getByRole('alert').filter({ hasText: '두 계좌번호' })).toBeVisible();
+      expect(submissions).toBe(0);
+      await page.getByLabel('계좌번호 다시 입력').fill('1234567890');
+      await submit.click();
+      await expect(title).toHaveCount(0);
+      expect(submissions).toBe(1);
+      expect(errors).toEqual([]);
+    });
+  }
+
   test('shows one operator review receipt for an escrow refund and keeps the active QR', async ({ page }) => {
     await enableBooking(page);
     await mockAuthenticatedSession(page);

@@ -16,6 +16,10 @@ import { AdminBookingService } from '../src/modules/admin/admin-booking.service.
 import { PaymentCancellationFinalizerService, JOB_ENQUEUE_FAILED } from '../src/modules/cancellation/payment-cancellation-finalizer.service.js';
 import { HeldCancelledSeatRecoveryWorker } from '../src/modules/cancellation/held-cancelled-seat-recovery.worker.js';
 import { RefundCancelRetryWorker } from '../src/modules/jobs/refund-cancel-retry.worker.js';
+import { RefundAccountCorrectionService } from '../src/modules/refund/refund-account-correction.service.js';
+import { requiredRefundAccount } from '../src/modules/refund/refund-account-state.js';
+import { openRefundAccount, sealRefundAccount } from '../src/modules/payment/virtual-account.js';
+import { readStoredPaymentCancelRequest } from '../src/modules/payment/payment-cancel-policy.js';
 import { HistoricalSeatCancellationFixture } from './helpers/historical-seat-cancellation.js';
 import { QrTicketService } from '../src/modules/ticket/qr-ticket.service.js';
 import { startPostgresContainer } from './helpers/postgres-container.js';
@@ -146,6 +150,95 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     const [row] = await db.select().from(refunds).where(eq(refunds.reservationId, reservationId));
     return row!;
   }
+
+  async function rejectedBankPayment() {
+    const f = await purchase({ price: 380000, ticketCount: 1, bookedAt: new Date() });
+    const key = Buffer.alloc(32, 8).toString('base64');
+    const old = { bank: '20', accountNumber: '1234567891', holderName: 'Buyer' };
+    const replacement = { ...old, accountNumber: '1234567892' };
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: {
+      sealedRefundAccount: sealRefundAccount(old, f.payment.paymentKey, key) } }).where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { method: '가상계좌', mId: 'test-mid' });
+    let reject = true;
+    const toss = { ...provider(f.snapshot, { fail: () => reject ? new TossPaymentError('INVALID_ACCOUNT_INFO', 'Invalid account', 400) : null }),
+      virtualAccountMid: 'test-mid', queryRefundAccountPayment: async () => ({ payment: structuredClone(f.snapshot), matchesPayer: false }) };
+    const mail = { sendRefundAccountNotice: vi.fn().mockResolvedValue({ success: true, id: 'mail-receipt' }) };
+    const boss = { isAvailable: true, send: vi.fn().mockResolvedValue(randomUUID()) };
+    const config = new ConfigService({ TOSS_VIRTUAL_ACCOUNT_REFUND_KEY: key, FRONTEND_URL: 'https://example.test' });
+    const corrections = new RefundAccountCorrectionService(db, toss as never, config, mail as never, boss as never);
+    const worker = new RefundCancelRetryWorker(db, toss as never, finalizer(), boss as never, config, corrections);
+    const service = new RefundService(db, toss as never, finalizer(), boss as never);
+    await service.requestRefund(f.reservation.id, f.userId, 'buyer cancellation');
+    const first = await refundOf(f.reservation.id);
+    expect(first).toMatchObject({ status: 'sent_to_pg', resultCode: 'INVALID_ACCOUNT_INFO' });
+    const original = readStoredPaymentCancelRequest(first.providerMetadata)!;
+    return { f, key, old, replacement, toss, mail, corrections, worker, service, first, original, allowRefund: () => { reject = false; } };
+  }
+
+  it('recovers a rejected bank account on the original quote, emails once and resumes only one corrected command', async () => {
+    const { f, key, old, replacement, toss, mail, corrections, worker, service, first, original, allowRefund } = await rejectedBankPayment();
+    // The legacy job was scheduled in the future. A sweep must pick it up without another cancel POST.
+    await worker.recoverStaleRefunds();
+    const held = await refundOf(f.reservation.id);
+    const pending = requiredRefundAccount(held)!;
+    expect(pending).toMatchObject({ amount: 382000 });
+    expect(await service.getRefundPreview(f.reservation.id, f.userId)).toMatchObject({
+      refundTimeline: { accountCorrection: { requestId: pending.id, refundableAmount: 382000 } },
+    });
+    await Promise.all([corrections.deliverNotices(), corrections.deliverNotices()]);
+    expect(mail.sendRefundAccountNotice).toHaveBeenCalledExactlyOnceWith(expect.any(String),
+      'https://example.test/mypage/reservations/' + f.reservation.id, 'ko', pending.id);
+    await expect(service.requestAdminRefund(f.reservation.id, adminId, 'retry')).rejects.toThrow('환불계좌');
+    expect((await worker.handleJob({ refundId: held.id, attempt: first.retryCount + 1 })).status).toBe('already_terminal');
+    const submit = (userId = f.userId, account = replacement) =>
+      corrections.submit(f.reservation.id, userId, { ...account, requestId: pending.id });
+    await expect(submit(adminId)).rejects.toThrow('환불 요청을 찾을 수 없습니다');
+    await expect(submit(f.userId, old)).rejects.toThrow('이전에 거절된');
+    await expect(submit(f.userId, { ...replacement, holderName: 'Another person' })).rejects.toThrow('입금자 명의');
+    const orderId = f.snapshot.orderId;
+    f.snapshot.orderId = 'other-order';
+    await expect(submit()).rejects.toThrow('거래를 다시 확인');
+    f.snapshot.orderId = orderId;
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    const originalRequestedAt = new Date(first.requestedAt.getTime() - 20 * 86400000);
+    await db.update(refunds).set({ requestedAt: originalRequestedAt }).where(eq(refunds.id, held.id));
+    const results = await Promise.all([submit(), submit()]);
+    expect(results).toEqual([{ accepted: true }, { accepted: true }]);
+    const resumed = await refundOf(f.reservation.id);
+    const command = readStoredPaymentCancelRequest(resumed.providerMetadata)!;
+    expect(command.options.idempotencyKey).not.toBe(original.options.idempotencyKey);
+    expect(openRefundAccount(command.options.sealedRefundAccount!, f.payment.paymentKey, key)).toEqual(replacement);
+    expect(JSON.stringify(resumed.providerMetadata)).not.toContain(replacement.accountNumber);
+    expect(resumed.requestedAt).toEqual(originalRequestedAt);
+    allowRefund();
+    const job = { refundId: held.id, attempt: resumed.retryCount + 1 };
+    await Promise.all([worker.handleJob(job), worker.handleJob(job)]);
+    expect(await refundOf(f.reservation.id)).toMatchObject({ status: 'completed' });
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(2);
+    expect(f.snapshot.cancels).toMatchObject([{ cancelAmount: 382000, cancelReason: command.reason }]);
+    expect(f.snapshot.balanceAmount).toBe(0);
+  });
+
+  it.each(['original-completed', 'unrelated-pending'] as const)('reconciles %s on correction without sending another cancellation', async outcome => {
+    const { f, first, original, replacement, toss, worker, corrections } = await rejectedBankPayment();
+    await worker.handleJob({ refundId: first.id, attempt: first.retryCount + 1 });
+    const held = await refundOf(f.reservation.id);
+    const input = { ...replacement, requestId: requiredRefundAccount(held)!.id };
+    const completed = outcome === 'original-completed';
+    f.snapshot.cancels.push({ cancelAmount: f.snapshot.totalAmount, cancelStatus: completed ? 'DONE' : 'IN_PROGRESS',
+      cancelReason: completed ? original.reason : 'other refund', transactionKey: randomUUID(), canceledAt: new Date().toISOString() });
+    if (completed) {
+      f.snapshot.status = 'CANCELED'; f.snapshot.balanceAmount = 0;
+      expect(await corrections.submit(f.reservation.id, f.userId, input)).toEqual({ accepted: true });
+    } else {
+      await expect(corrections.submit(f.reservation.id, f.userId, input)).rejects.toThrow('기존 환불 요청을 대조');
+    }
+    const released = await refundOf(f.reservation.id);
+    expect(readStoredPaymentCancelRequest(released.providerMetadata)).toEqual(original);
+    const result = await worker.handleJob({ refundId: first.id, attempt: released.retryCount + 1 });
+    expect(result.status).toBe(completed ? 'completed' : 'failed');
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+  });
 
   it('recovers a recorded zero-refund cancellation without starting one for another free ticket', async () => {
     const f = await purchase({ price: 0 });

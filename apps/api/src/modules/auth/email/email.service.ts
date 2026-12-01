@@ -89,6 +89,21 @@ export class EmailService {
     }
   }
 
+  async sendRefundAccountNotice(to: string, url: string, locale: SupportedLocale, requestId: string): Promise<SendEmailResult> {
+    const messages = {
+      ko: ['환불받을 계좌를 확인해 주세요', '요청하신 환불을 진행하는 중에 은행에서 계좌 정보를 확인할 수 없었습니다. 아래 예매 상세에 로그인해 본인 명의의 계좌를 다시 입력해 주세요. 처음 접수한 금액으로 환불을 이어갑니다. 계좌 정보는 그랩잇 사이트에서만 입력해 주세요.'],
+      en: ['Please check your refund account', 'Your bank could not verify the account for your refund. Sign in to your Grabit booking below and enter a bank account in your name. Your original refund amount still applies. Enter your bank details only on the Grabit website.'],
+      th: ['กรุณาตรวจสอบบัญชีรับเงินคืน', 'ธนาคารไม่สามารถยืนยันบัญชีรับเงินคืนของคุณได้ กรุณาเข้าสู่ระบบผ่านหน้ารายละเอียดการจองด้านล่างและกรอกบัญชีที่เป็นชื่อของคุณ ยอดเงินคืนเดิมยังคงเดิม โปรดกรอกข้อมูลบัญชีบนเว็บไซต์ Grabit เท่านั้น'],
+      'zh-CN': ['请核对退款账户', '银行未能核实您的退款账户。请登录下方的 Grabit 预订详情，重新填写您本人名下的银行账户。我们将按原申请金额继续退款。请仅在 Grabit 网站填写银行信息。'],
+    };
+    if (!this.resend) return { success: true };
+    const [title, message] = messages[locale];
+    const sendOptions = { idempotencyKey: 'refund-account/' + requestId, signal: AbortSignal.timeout(8000) };
+    const { data, error } = await this.resend.emails.send({ from: this.from, to, subject: '[Grabit] ' + title,
+      text: message + '\n\n' + url }, sendOptions);
+    return error || !data?.id ? { success: false } : { success: true, id: data.id };
+  }
+
   async sendPasswordResetEmail(to: string, resetLink: string, locale: SupportedLocale = 'ko'): Promise<SendEmailResult> {
     if (this.resend === null) {
       this.logger.log(`DEV EMAIL: password reset link for ${to}: ${resetLink}`);

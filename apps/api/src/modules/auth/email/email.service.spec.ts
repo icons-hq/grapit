@@ -46,6 +46,15 @@ function makeConfig(env: Record<string, string | undefined>): ConfigService {
 }
 
 describe('EmailService', () => {
+  it('sends one idempotent account correction notice with a sign-in destination and no account data', async () => {
+    const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
+    send.mockResolvedValueOnce({ data: { id: 'mail-1' }, error: null });
+    const email = new EmailService(makeConfig({ RESEND_API_KEY: 'test', RESEND_FROM_EMAIL: 'noreply@example.test', NODE_ENV: 'test' }));
+    const url = 'https://example.test/mypage/reservations/r-1';
+    expect(await email.sendRefundAccountNotice('buyer@example.test', url, 'ko', 'correction-1')).toEqual({ success: true, id: 'mail-1' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining(url) }),
+      expect.objectContaining({ idempotencyKey: 'refund-account/correction-1', signal: expect.any(AbortSignal) }));
+  });
   it('reuses a stable idempotency key and rejects a changed frozen payload after a lost response and bounds each network attempt', async () => {
     const send = (resendModule as unknown as { __sendMock: ReturnType<typeof vi.fn> }).__sendMock;
     send.mockResolvedValue({ data: { id: 'same-provider-receipt' }, error: null });

@@ -25,6 +25,9 @@ import { ReservationAmountBreakdown } from '@/components/reservation/reservation
 import { formatPaymentMethodLabel, isCardPaymentMethod } from '@/lib/booking/payment-method-label';
 import { ProviderChargeAmount } from '@/components/booking/provider-charge-amount';
 import { RefundTimeline } from '@/components/reservation/refund-timeline';
+import { refundAccountAction } from '@/lib/booking/refund-account-copy';
+import Link from 'next/link';
+import { getLocalizedPathname } from '@/lib/i18n/locale-path';
 import { SeatHighlightLabel } from '@/components/reservation/seat-highlight-label';
 import { TicketEmailDeliveryPanel } from '@/components/reservation/ticket-email-delivery-panel';
 import { TicketAddonPurchase } from './ticket-addon-purchase';
@@ -580,7 +583,8 @@ export function ReservationDetailView({
   const cancellationCopy = getCancellationCopy(locale);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const statusConfig = STATUS_CONFIG[reservation.status];
-  const statusLabel = reservation.walletState ? getWalletRecoveryCopy(locale)[reservation.walletState] : copy.status[statusConfig.labelKey];
+  const accountRequired = Boolean(reservation.refundTimeline?.accountCorrection);
+  const statusLabel = accountRequired ? refundAccountAction(locale) : reservation.walletState ? getWalletRecoveryCopy(locale)[reservation.walletState] : copy.status[statusConfig.labelKey];
   const savedPaymentMethod = reservation.paymentInfo?.paymentMethod ?? reservation.checkoutPaymentMethod;
   const paymentMethodLabel = savedPaymentMethod
     ? getCheckoutMethodLabel(savedPaymentMethod, locale)
@@ -682,7 +686,8 @@ export function ReservationDetailView({
     receipts.every(receipt => receipt.status === 'completed');
   const receiptTotal = receipts.length && reservation.ticketRefundAmount != null && receipts.every(r => r.refundableAmount !== null)
     ? receipts.reduce((sum, r) => sum + r.refundableAmount!, reservation.ticketRefundAmount) : null;
-  const receiptBadge = reservation.refundTimeline?.currentState === 'FAILED' || receipts.some(r => r.status === 'failed')
+  const receiptBadge = receipts.some(r => r.accountCorrectionReservationId) ? refundAccountAction(locale)
+    : reservation.refundTimeline?.currentState === 'FAILED' || receipts.some(r => r.status === 'failed')
     ? addonCopy.failed : allRefundsCompleted ? completedRefundLabel(benefitLocale, receiptTotal) : addonCopy.refunding;
   const showRefundTimeline = Boolean(reservation.refundTimeline);
   const hasExpectedDepositAt =
@@ -718,7 +723,7 @@ export function ReservationDetailView({
           <span className="font-mono text-xl font-semibold tracking-wide" style={{ fontFamily: 'ui-monospace, monospace' }}>
             {reservation.reservationNumber}
           </span>
-          <Badge className={statusConfig.className}>{statusLabel}</Badge>
+          <Badge className={accountRequired ? 'border-transparent bg-amber-50 text-amber-800' : statusConfig.className}>{statusLabel}</Badge>
         </CardContent>
       </Card>
 
@@ -1014,7 +1019,7 @@ export function ReservationDetailView({
         />
       )}
 
-      {showRefundPreview && (!reservation.refundTimeline?.operatorReview || receipts.length > 0) && (
+      {showRefundPreview && ((!reservation.refundTimeline?.operatorReview && !reservation.refundTimeline?.accountCorrection) || receipts.length > 0) && (
         <Card className="mt-4 border-[#E9DFFF] bg-[#FAF7FF] py-4">
           <CardContent className="space-y-4">
             <div className="flex items-start justify-between gap-3">
@@ -1052,9 +1057,11 @@ export function ReservationDetailView({
                 {receipts.map(receipt => <div key={receipt.reservationNumber} className="border-t pt-2 text-sm">
                   <p className="font-medium">{refundProductLabel(receipt.products, benefitLocale)}</p>
                   <p className="text-gray-600">{receipt.reservationNumber} · {receipt.status === 'completed' ? completedRefundLabel(benefitLocale, receipt.refundableAmount) :
-                    receipt.status === 'failed' ? addonCopy.failed : addonCopy.refunding}
+                    receipt.accountCorrectionReservationId ? refundAccountAction(locale) : receipt.status === 'failed' ? addonCopy.failed : addonCopy.refunding}
                     {receipt.refundableAmount !== null && ` · ${formatPrice(receipt.refundableAmount, locale)}`}
                     {receipt.providerRefund?.currency === 'USD' && ` · USD ${receipt.providerRefund.amountDecimal}`}</p>
+                  {receipt.accountCorrectionReservationId && <Link className="font-medium text-primary underline" href={getLocalizedPathname(
+                    '/mypage/reservations/' + receipt.accountCorrectionReservationId, locale)}>{refundAccountAction(locale)}</Link>}
                 </div>)}
               </div> : <InfoRow
                 label={confirmedTicketAmount !== null ? refundCopy.confirmedTotal : copy.cancel.refundAmount}
@@ -1088,7 +1095,7 @@ export function ReservationDetailView({
         </Card>
       )}
 
-      {showRefundTimeline && reservation.refundTimeline && !reservation.refundTimeline.operatorReview && <section>
+      {showRefundTimeline && reservation.refundTimeline && !reservation.refundTimeline.operatorReview && !reservation.refundTimeline.accountCorrection && <section>
         {receipts.length > 0 && <h3 className="mt-4 font-semibold">{refundCopy.ticket}</h3>}
         <RefundTimeline
           timeline={reservation.refundTimeline}

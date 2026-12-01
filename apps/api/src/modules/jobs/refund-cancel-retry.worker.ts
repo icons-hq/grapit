@@ -57,6 +57,8 @@ import {
   type RefundCancelRetryJobPayload,
 } from './pgboss.provider.js';
 import { waitWithinRunDeadline } from '../../common/run-deadline.js';
+import { ACCOUNT_REJECTIONS, rejectedRefundAccount, refundCommandStartedAt, verifiedAccountRefundAmount } from '../refund/refund-account-state.js';
+import { RefundAccountCorrectionService } from '../refund/refund-account-correction.service.js';
 
 type RefundRecord = typeof refunds.$inferSelect;
 type ReservationRecord = typeof reservations.$inferSelect;
@@ -83,6 +85,7 @@ export type RefundCancelRetryJobResult = {
     | 'retry_schedule_failed'
     | 'failed'
     | 'completed'
+    | 'account_required'
     | 'processing';
 };
 
@@ -153,6 +156,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
     private readonly paymentCancellationFinalizer: PaymentCancellationFinalizerService,
     @Optional() @Inject(PG_BOSS) private readonly pgBoss?: PgBossContract,
     @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly accountCorrections?: RefundAccountCorrectionService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -214,7 +218,9 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
       if (this.stopping || this.recoveryRun) {
         return;
       }
-      const sweep = this.recoverStaleRefunds()
+      const sweep = Promise.all([this.recoverStaleRefunds(), this.accountCorrections?.deliverNotices().catch(() => {
+        this.logger.warn('Refund account notice sweep deferred');
+      })])
         .catch((error: unknown) => {
           this.logger.error(
             'Stale refund recovery sweep failed',
@@ -293,7 +299,10 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
     return and(
       inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES]),
       sql`${refunds.providerMetadata}->>'rightsRestoredAt' IS NULL`,
-      sql`(case
+      sql`((${refunds.status} = 'sent_to_pg' AND ${inArray(refunds.resultCode, [...ACCOUNT_REJECTIONS])}
+        AND ${refunds.providerMetadata}->'cancelRequest'->'options'->>'sealedRefundAccount' IS NOT NULL
+        AND coalesce((${refunds.providerMetadata}->'refundCancelRetry'->>'sweptAt')::timestamptz, '-infinity') < ${overdueCutoff}::timestamptz)
+        OR case
         when ${refunds.providerMetadata}->'refundCancelRetry'->>'nextAttemptAt' is not null
           then (${refunds.providerMetadata}->'refundCancelRetry'->>'nextAttemptAt')::timestamptz < ${overdueCutoff}::timestamptz
         else ${refunds.updatedAt} < ${unscheduledCutoff}::timestamptz
@@ -367,7 +376,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
       await this.markFinalFailure(context.refund.id, new TossPaymentError(
         REFUND_CANCEL_COMMAND_UNAVAILABLE_CODE,
         `환불 취소 명령을 만들 수 없어 수동 대조가 필요합니다: ${getRefundErrorMessage(error)}`,
-      ));
+      ), context.refund.retryCount);
       return { status: 'failed' };
     }
     const completionOptions = {
@@ -384,6 +393,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
     let providerAccepted = false;
     let definitePreflightRejection = false;
     const amountSnapshot = getRefundProviderMetadata(context.refund.providerMetadata).providerRefund;
+    const accountRejected = rejectedRefundAccount(context.refund, context.payment);
     try {
       let queried: TossPaymentResponse;
       try {
@@ -391,6 +401,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
           secretKeyScope: command.options.secretKeyScope,
         });
       } catch {
+        if (accountRejected) throw new TossPaymentError(context.refund.resultCode!, '거절된 환불계좌의 거래 상태를 다시 확인합니다');
         throw new TossPaymentError('NETWORK_ERROR', '결제사 환불 잔액을 확인하지 못했습니다');
       }
 
@@ -437,7 +448,15 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         }
         throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '취소 요청과 결제사 잔액을 대조해야 합니다');
       }
-      if (Date.now() - context.refund.requestedAt.getTime() >= REFUND_CANCEL_POST_WINDOW_MS) {
+      if (accountRejected || getRefundProviderMetadata(context.refund.providerMetadata).refundAccountCommandAt) {
+        const amount = verifiedAccountRefundAmount(context.refund, context.payment, queried, this.tossPaymentsClient.virtualAccountMid);
+        if (!amount) throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '환불계좌 변경 전 거래와 잔액을 대조해야 합니다');
+        if (accountRejected) {
+          if (!this.accountCorrections) throw new Error('Refund account correction service unavailable');
+          return { status: await this.accountCorrections.hold(context.refund, amount) ? 'account_required' : 'stale_job' };
+        }
+      }
+      if (Date.now() - refundCommandStartedAt(context.refund).getTime() >= REFUND_CANCEL_POST_WINDOW_MS) {
         if (!amountSnapshot) {
           // A legacy refund without a frozen ledger: the balance cannot be proven unchanged.
           throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '취소 요청의 결제사 재전송 기한이 지나 대조가 필요합니다');
@@ -462,6 +481,14 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
           && Boolean(amountSnapshot && hasUnchangedCancellationBalance(queried, amountSnapshot))
           && !hasProviderCancelForCommand(queried, command);
         throw new TossPaymentError(REFUND_NOT_PARTIAL_CANCELABLE_CODE, '결제사에서 부분취소를 허용하지 않습니다');
+      }
+      if (command.options.sealedRefundAccount && storedCommand) {
+        const [active] = await this.db.select({ id: refunds.id }).from(refunds).where(and(
+          eq(refunds.id, context.refund.id), eq(refunds.retryCount, context.refund.retryCount),
+          inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES]),
+          sql`${refunds.providerMetadata}->'cancelRequest'->'options'->>'idempotencyKey' = ${command.options.idempotencyKey!}`,
+        ));
+        if (!active) return { status: 'stale_job' };
       }
       cancelAttempted = true;
       const response = await this.tossPaymentsClient.cancelPayment(
@@ -542,7 +569,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      await this.markFinalFailure(context.refund.id, error);
+      await this.markFinalFailure(context.refund.id, error, context.refund.retryCount);
       return { status: 'failed' };
     }
   }
@@ -789,7 +816,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         expectedDepositAt: null,
         updatedAt: new Date(),
       })
-      .where(and(eq(refunds.id, refundId), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
+      .where(and(eq(refunds.id, refundId), eq(refunds.retryCount, retryCount - 1), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
   }
 
   protected async markRefundProcessing(
@@ -816,7 +843,7 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         expectedDepositAt: null,
         updatedAt: new Date(),
       })
-      .where(and(eq(refunds.id, refundId), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
+      .where(and(eq(refunds.id, refundId), eq(refunds.retryCount, retryCount - 1), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
   }
 
   protected async recordRetryScheduleState(
@@ -838,11 +865,12 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         customerServiceCtaVisible: schedule.customerServiceCtaVisible,
         updatedAt: now,
       })
-      .where(and(eq(refunds.id, refundId), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
+      .where(and(eq(refunds.id, refundId), eq(refunds.retryCount, retryCount), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES]),
+        sql`(${refunds.providerMetadata}->'refundCancelRetryClaim'->>'attempt')::int = ${retryCount}`));
   }
 
   /** Terminal without restoring rights: provider evidence (balance or expired command) needs a human. */
-  protected async markFinalFailure(refundId: string, error: unknown): Promise<void> {
+  protected async markFinalFailure(refundId: string, error: unknown, expectedRetryCount: number): Promise<void> {
     await this.db
       .update(refunds)
       .set({
@@ -858,7 +886,8 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         })}::jsonb`,
         updatedAt: new Date(),
       })
-      .where(and(eq(refunds.id, refundId), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES])));
+      .where(and(eq(refunds.id, refundId), inArray(refunds.status, [...NON_TERMINAL_REFUND_STATUSES]),
+        eq(refunds.retryCount, expectedRetryCount)));
   }
 
   protected async scheduleRetry(refundId: string, retryCount: number): Promise<string | null> {

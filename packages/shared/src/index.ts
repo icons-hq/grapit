@@ -6,6 +6,7 @@ export * from './schemas/venue-layout.schema';
 export * from './schemas/performance-preparation.schema';
 // Phase 24 booking contracts include queue, floor-aware seat, payment, refund, and QR schemas.
 export * from './schemas/booking.schema';
+export * from './schemas/refund-account.schema';
 export * from './schemas/admin-dashboard.schema';
 export * from './schemas/signup-monitoring.schema';
 export * from './schemas/analytics.schema';
