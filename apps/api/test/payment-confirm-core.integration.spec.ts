@@ -174,6 +174,21 @@ describe('Payment confirm core — PostgreSQL', () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it('allows rebooking after a local deadline expires before the wallet opens', async () => {
+    const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' } });
+    await endClientWindows(reservation.id);
+    await db.update(reservations).set({ checkoutStartedAt: null }).where(eq(reservations.id, reservation.id));
+    await new PendingPaymentExpirationWorker(db, {} as never).sweepExpiredPendingPayments();
+
+    const service = new PaymentService(db);
+    await expect(service.endUnconfirmedCheckout({ orderId: reservation.tossOrderId!, userId, keepSelection: true }))
+      .resolves.toMatchObject({ ended: true, canKeepSelection: false });
+    const [ended] = await db.select().from(reservations).where(eq(reservations.id, reservation.id));
+    expect(ended).toMatchObject({ status: 'FAILED', checkoutStartedAt: null, walletRetryAt: expect.any(Date) });
+    expect(await db.select().from(payments).where(eq(payments.reservationId, reservation.id))).toHaveLength(0);
+  });
+
   it('checks a missing-key wallet offline, coalesces operator cases and only releases retry after a verified expiry', async () => {
     const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
       checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },

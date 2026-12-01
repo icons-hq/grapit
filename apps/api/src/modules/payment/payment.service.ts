@@ -858,12 +858,17 @@ export class PaymentService {
     });
     if (reservation.status === 'FAILED' && reservation.checkoutPaymentMethod?.method === 'FOREIGN_EASY_PAY'
       && isAsyncApprovalForeignEasyPayProvider(reservation.checkoutPaymentMethod.provider)) {
-      // Serialize the customer's retry with the old order's last chance to issue.
+      // A local deadline can end a checkout before the wallet opens. Once the
+      // handoff starts or a payment exists, only a terminal provider result permits retry.
       const ended = await this.db.update(reservations).set({
         walletRetryAt: sql`coalesce(${reservations.walletRetryAt}, now())`,
       }).where(and(eq(reservations.id, reservation.id), eq(reservations.status, 'FAILED'),
-        sql`exists (select 1 from ${payments} where ${payments.reservationId} = ${reservations.id}
-          and ${payments.status} in ('EXPIRED','ABORTED','CANCELED'))`)).returning({ id: reservations.id });
+        or(
+          and(isNull(reservations.checkoutStartedAt),
+            sql`not exists (select 1 from ${payments} where ${payments.reservationId} = ${reservations.id})`),
+          sql`exists (select 1 from ${payments} where ${payments.reservationId} = ${reservations.id}
+            and ${payments.status} in ('EXPIRED','ABORTED','CANCELED'))`,
+        ))).returning({ id: reservations.id });
       if (!ended.length) throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
       return reply(false);
     }
