@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +25,9 @@ import { AdminAuditService } from '../src/modules/admin/admin-audit.service.js';
 import { QrTicketService } from '../src/modules/ticket/qr-ticket.service.js';
 import { FieldCheckInService } from '../src/modules/field-operations/field-check-in.service.js';
 import { FieldCheckInController } from '../src/modules/field-operations/field-check-in.controller.js';
+import { BenefitRedemptionCorrectionService } from '../src/modules/field-operations/benefit-redemption-correction.service.js';
+import { RefundService } from '../src/modules/refund/refund.service.js';
+import { PaymentCancellationFinalizerService } from '../src/modules/cancellation/payment-cancellation-finalizer.service.js';
 import { BenefitRedemptionService } from '../src/modules/field-operations/benefit-redemption.service.js';
 import { BenefitRedemptionController } from '../src/modules/field-operations/benefit-redemption.controller.js';
 import { BuyerBenefitRedemptionController } from '../src/modules/field-operations/buyer-benefit-redemption.controller.js';
@@ -223,6 +226,138 @@ describe('Seat-level field admission — HTTP and PostgreSQL', () => {
       showtimeId: f.show.id, benefitEntitlementId: benefit!.id, deviceAttemptId: randomUUID(), confirmed: true });
     expect(scanner.body.outcome).toBe('redeemed');
   });
+
+  async function earlyBuyerReceipt() {
+    const f = await fixture();
+    const [benefit] = await db.select().from(schema.ticketBenefitEntitlements)
+      .where(eq(schema.ticketBenefitEntitlements.ticketItemId, f.items[0]!.id));
+    const attempt = randomUUID();
+    const redemption = await buyerRedeem(f, benefit!.id, attempt);
+    expect(redemption.body.outcome).toBe('redeemed');
+    // The legacy release accepted these real buyer receipts before show day. Advancing
+    // the fixture show lets us keep the entire original HTTP receipt, QR and actor intact.
+    await db.update(schema.showtimes).set({ dateTime: new Date(Date.now() + 3 * 86_400_000) }).where(eq(schema.showtimes.id, f.show.id));
+    const earlier = new Date(Date.now() - 86_400_000);
+    await db.update(schema.ticketBenefitEntitlements).set({ redeemedAt: earlier })
+      .where(eq(schema.ticketBenefitEntitlements.id, benefit!.id));
+    await db.update(schema.ticketBenefitRedemptionRecords).set({ createdAt: earlier, updatedAt: earlier })
+      .where(eq(schema.ticketBenefitRedemptionRecords.id, redemption.body.redemptionEventId));
+    const entry = { redemptionEventId: String(redemption.body.redemptionEventId), entitlementId: benefit!.id,
+      ticketItemId: f.items[0]!.id, ownerUserId: f.buyer.id };
+    const input = { actorUserId: actorId, reason: 'Confirmed that no benefit was handed over', showtimeId: f.show.id, entries: [entry] };
+    const corrections = new BenefitRedemptionCorrectionService(db);
+    const entitlement = async () => (await db.select().from(schema.ticketBenefitEntitlements)
+      .where(eq(schema.ticketBenefitEntitlements.id, benefit!.id)))[0]!;
+    const receipt = async () => (await db.select().from(schema.ticketBenefitRedemptionRecords)
+      .where(eq(schema.ticketBenefitRedemptionRecords.id, entry.redemptionEventId)))[0]!;
+    const correctionLedger = () => db.select().from(schema.ticketBenefitRedemptionCorrections)
+      .where(eq(schema.ticketBenefitRedemptionCorrections.redemptionRecordId, entry.redemptionEventId));
+    return { f, input, entry, corrections, attempt, entitlement, receipt, correctionLedger };
+  }
+
+  it('corrects an unfulfilled buyer handover once, preserves the receipt, and allows one new show-day handover', async () => {
+    const { f, corrections, input, entry, attempt, entitlement, receipt, correctionLedger } = await earlyBuyerReceipt();
+    const original = await receipt();
+    const admin = new AdminBenefitsService(db, new AdminAuditService(db));
+    const before = await admin.getOperationState(f.show.id);
+    expect(before.redeemedCount).toBe(1);
+    expect(await corrections.preview(input)).toMatchObject({ eligible: 1, alreadyCorrected: 0 });
+    expect(await correctionLedger()).toHaveLength(0);
+    expect((await entitlement()).state).toBe('redeemed');
+    const results = await Promise.all([corrections.correct(input), corrections.correct(input)]);
+    expect(results.map(result => result.corrected).sort()).toEqual([0, 1]);
+    expect(results.map(result => result.alreadyCorrected).sort()).toEqual([0, 1]);
+    expect(await correctionLedger()).toMatchObject([{ redemptionRecordId: entry.redemptionEventId, operatorUserId: actorId, reason: input.reason }]);
+    expect(await receipt()).toEqual(original);
+    expect(await admin.getOperationState(f.show.id)).toMatchObject({ redeemedCount: 0, resultLockedAt: before.resultLockedAt,
+      history: [{ id: entry.redemptionEventId, result: 'corrected' }] });
+    expect(await entitlement()).toMatchObject({ state: 'active', redeemedAt: null, redeemedByUserId: null });
+    expect((await states(f))[0]).toMatchObject({ status: 'active', admissionState: 'not_entered' });
+    expect((await buyerRedeem(f, entry.entitlementId, attempt)).body).toMatchObject({
+      outcome: 'not_eligible', rejectionReason: 'BENEFIT_REDEMPTION_CORRECTED' });
+    expect((await buyerRedeem(f, entry.entitlementId)).body).toMatchObject({
+      outcome: 'not_eligible', rejectionReason: 'BENEFIT_NOT_OPEN' });
+
+    await db.update(schema.showtimes).set({ dateTime: new Date() }).where(eq(schema.showtimes.id, f.show.id));
+    const actual = await Promise.all([buyerRedeem(f, entry.entitlementId), buyerRedeem(f, entry.entitlementId)]);
+    expect(actual.map(response => response.body.outcome).sort()).toEqual(['duplicate', 'redeemed']);
+    expect(actual.find(response => response.body.outcome === 'redeemed')!.body.redemptionEventId).not.toBe(entry.redemptionEventId);
+    expect((await buyerRedeem(f, entry.entitlementId, attempt)).body).toMatchObject({
+      outcome: 'not_eligible', rejectionReason: 'BENEFIT_REDEMPTION_CORRECTED' });
+    // An operator retry cannot undo the later, genuine handover.
+    expect(await corrections.correct(input)).toMatchObject({ corrected: 0, alreadyCorrected: 1 });
+    expect((await entitlement()).state).toBe('redeemed');
+    expect((await admin.getOperationState(f.show.id)).redeemedCount).toBe(1);
+  });
+
+  it('allows a normal buyer cancellation only after the erroneous handover is corrected', async () => {
+    const { f, corrections, input } = await earlyBuyerReceipt();
+    await db.insert(schema.reservationSeats).values(f.items.map(item => ({ reservationId: f.order.id,
+      seatId: item.seatKey, tierName: item.tierName, price: item.price, row: item.row, number: item.number })));
+    const total = f.order.totalAmount;
+    await db.insert(schema.seatInventories).values(f.items.map(item => ({ showtimeId: f.show.id,
+      seatKey: item.seatKey, seatId: item.seatId, floorKey: item.floorKey, status: 'sold' as const })));
+    const cancel = vi.fn(async (paymentKey: string, cancelReason: string, options?: { cancelAmount?: number }) => {
+      const amount = options?.cancelAmount ?? total;
+      return { paymentKey, currency: 'KRW', status: amount === total ? 'CANCELED' : 'PARTIAL_CANCELED',
+        totalAmount: total, balanceAmount: total - amount,
+        cancels: [{ cancelReason, cancelAmount: amount, cancelStatus: 'DONE', transactionKey: randomUUID() }] };
+    });
+    const provider = { cancelPayment: cancel, queryPayment: vi.fn().mockResolvedValue({
+      status: 'DONE', totalAmount: total, balanceAmount: total, isPartialCancelable: true }) };
+    const refunds = new RefundService(db, provider as never, new PaymentCancellationFinalizerService(db, { isAvailable: false } as never));
+    const cancelBooking = () => refunds.requestRefund(f.order.id, f.buyer.id, 'Buyer cancellation');
+    await expect(cancelBooking()).rejects.toThrow('특전을 수령한 티켓');
+    expect(cancel).not.toHaveBeenCalled();
+    await corrections.correct(input);
+    const result = await cancelBooking();
+    expect(result.refundTimeline?.currentState).toBe('COMPLETED');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the complete correction batch and actor before restoring any ticket', async () => {
+    const { f, input, entry, corrections, entitlement, correctionLedger } = await earlyBuyerReceipt();
+    const [narrow] = await db.insert(schema.users).values({ email: `${randomUUID()}@example.test`, name: 'Field staff',
+      phone: '+821000000000', gender: 'unspecified', birthDate: '1990-01-01', role: 'admin', adminCapabilityBundle: 'scanner' }).returning();
+    for (const actorUserId of [narrow!.id, f.buyer.id]) {
+      await expect(corrections.correct({ ...input, actorUserId })).rejects.toThrow();
+    }
+    const missing = { ...entry, redemptionEventId: randomUUID(), entitlementId: randomUUID(), ticketItemId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' };
+    await expect(corrections.correct({ ...input, entries: [entry, missing] })).rejects.toThrow();
+    for (const mismatch of [{ ticketItemId: f.items[1]!.id }, { entitlementId: randomUUID() }, { ownerUserId: actorId }]) {
+      await expect(corrections.correct({ ...input, entries: [{ ...entry, ...mismatch }] })).rejects.toThrow();
+    }
+    await db.update(schema.reservations).set({ userId: narrow!.id }).where(eq(schema.reservations.id, f.order.id));
+    await expect(corrections.correct(input)).rejects.toThrow();
+    await expect(corrections.correct({ ...input, entries: [{ ...entry, ownerUserId: narrow!.id }] })).rejects.toThrow();
+    expect(await correctionLedger()).toHaveLength(0);
+    expect((await entitlement()).state).toBe('redeemed');
+  });
+
+  it.each(['scanner', 'paid', 'entered', 'cancelled_ticket', 'cancelled_payment', 'same_day'] as const)(
+    'declines correction for a %s handover and keeps its successful receipt', async scenario => {
+      const { f, input, entry, corrections, correctionLedger, entitlement, receipt } = await earlyBuyerReceipt();
+      switch (scenario) {
+        case 'scanner':
+          await db.update(schema.ticketBenefitRedemptionRecords).set({ redemptionChannel: 'scanner_qr' })
+            .where(eq(schema.ticketBenefitRedemptionRecords.id, entry.redemptionEventId)); break;
+        case 'paid':
+          await db.update(schema.ticketBenefitEntitlements).set({ benefitKind: 'paid', source: 'purchase' })
+            .where(eq(schema.ticketBenefitEntitlements.id, entry.entitlementId)); break;
+        case 'entered':
+          await db.update(schema.ticketItems).set({ admissionState: 'entered' }).where(eq(schema.ticketItems.id, entry.ticketItemId)); break;
+        case 'cancelled_ticket':
+          await db.update(schema.ticketItems).set({ status: 'cancelled' }).where(eq(schema.ticketItems.id, entry.ticketItemId)); break;
+        case 'cancelled_payment':
+          await db.update(schema.payments).set({ status: 'CANCELED' }).where(eq(schema.payments.id, f.payment.id)); break;
+        case 'same_day':
+          await db.update(schema.showtimes).set({ dateTime: new Date() }).where(eq(schema.showtimes.id, f.show.id)); break;
+      }
+      await expect(corrections.correct(input)).rejects.toThrow();
+      expect(await correctionLedger()).toHaveLength(0);
+      expect((await entitlement()).state).toBe('redeemed');
+      expect((await receipt()).result).toBe('redeemed');
+    });
 
   it('redeems included and individual purchased units on the owner device after entry with explicit actor audit', async () => {
     const f = await fixture();

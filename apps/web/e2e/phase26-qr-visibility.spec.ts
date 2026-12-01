@@ -350,6 +350,12 @@ test.describe('phase26 QR visibility', () => {
     await expect(coupon.getByRole('button', { name: /현장 사용/ })).toBeVisible();
     await coupon.getByRole('button', { name: /현장 사용/ }).click();
     await expect(page.getByRole('alertdialog')).toContainText('현장 직원만 눌러주세요');
+    await page.route('**/api/v1/tickets/benefits/redeem', route => route.fulfill({ json: {
+      outcome: 'not_eligible', benefitEntitlement: null, rejectionReason: 'BENEFIT_REDEMPTION_CORRECTED',
+    } }));
+    await page.getByRole('button', { name: '직원이 확인하고 1개 사용 처리' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('이전 사용 기록이 미지급으로 정정됐습니다');
+    await expect(page.getByText('사용 완료 · Used · 已使用 · ใช้แล้ว')).toHaveCount(0);
   });
 
   test('shows one operator review receipt for an escrow refund and keeps the active QR', async ({ page }) => {
