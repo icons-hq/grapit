@@ -660,7 +660,7 @@ The `/field/check-in` web client keeps these device-side rules ([runbook](runboo
 Admin settlement uses `FinanceLedgerService` through `GET /admin/settlement/ledger` and `POST /admin/settlement/ledger/export`:
 
 - event/showtime lifetime totals through the cutoff, or KST period activity by approval and refund completion, with opening and closing balances. The older approval/cancellation cohort queries are still available.
-- one payment row binds the order-price KRW figures to the original charge currency. Completed refunds reduce the balance. Pending refunds, valid tickets and additional products, and retained fees explain its composition.
+- one payment row binds the order-price KRW figures to the original charge currency. Completed refunds reduce the balance. Active ticket price, add-ons and booking fees are components of the retained booking subtotal. The pre-processor-fee projection subtracts pending refunds from the closing balance once, in order KRW and separately in each original charge currency.
 - provider amounts use integer won or cents internally. The screen and Korean exports show won or dollars.
 - optional current PG settlement reads by sold date or payout date, including cancelled payments and signed cancellation rows;
 - the report and CSV use the same scoped rows. A preview version on the export request detects changed source records. Legacy cohort exports retain their original column names and units.

@@ -35,7 +35,8 @@ export const financeSalesLabels = {
   event_total: '공연 누적', activity: '기간별 결제·환불',
   paid: '결제 금액', refunded: '환불 완료', net: '환불 후 금액', change: '기간 중 증감',
   opening: '기간 시작 금액', closing: '기간 종료 금액', pending: '환불 처리 중',
-  active: '유효 티켓·추가상품 금액', cancelFee: '취소 수수료', serviceFee: '환불되지 않은 예매 수수료',
+  active: '유지 중인 예매 금액', ticketPrice: '티켓값', addonPrice: '애드온값', bookingFee: '예매 수수료', expected: '정산 예상 금액',
+  cancelFee: '취소 수수료', serviceFee: '환불되지 않은 예매 수수료',
   pendingExcluded: '처리 중 주문의 환불 제외액', expired: '만료된 티켓·추가상품 금액',
   difference: '구성 확인 필요 금액', order: '주문서 금액', payout: '결제사 지급액', deduction: '결제사 차감액',
 } as const;
@@ -57,7 +58,7 @@ export interface FinanceSalesLine {
 export interface FinanceSalesReport {
   asOf: string;
   orderKrw: FinanceSalesFigures;
-  byCurrency: Array<FinanceSalesLine & { currency: string | null; paymentCount: number }>;
+  byCurrency: Array<FinanceSalesLine & { currency: string | null; paymentCount: number; pendingCancelMinor: number | null; expectedSettlementMinor: number | null }>;
   compositionDifferenceKrw: number | null;
 }
 
@@ -67,6 +68,10 @@ export interface FinanceAmounts {
   confirmedRefundKrw: number | null;
   pendingRefundKrw: number | null;
   remainingTicketKrw: number | null;
+  activeTicketPriceKrw: number | null;
+  activeAddonKrw: number | null;
+  activeBookingFeeKrw: number | null;
+  expectedSettlementKrw: number | null;
   pendingExcludedKrw: number | null;
   expiredTicketKrw: number | null;
   retainedCancellationFeeKrw: number | null;
@@ -91,6 +96,7 @@ export interface FinanceTicket {
 }
 
 export interface FinancePaymentRow extends FinanceAmounts {
+  expectedSettlementMinor: number | null;
   sales: FinanceSalesLine;
   compositionDifferenceKrw: number | null;
   addonTicketItemId?: string;

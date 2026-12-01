@@ -34,10 +34,12 @@ export function summarizeSales(rows: FinancePaymentRow[], asOf: string): Finance
     const currency = row.chargeCurrency;
     let group = groups.get(currency);
     if (!group) {
-      group = { currency, paymentCount: 0, orderKrw: emptyFigures(), chargedMinor: emptyFigures() };
+      group = { currency, paymentCount: 0, orderKrw: emptyFigures(), chargedMinor: emptyFigures(), pendingCancelMinor: 0, expectedSettlementMinor: 0 };
       groups.set(currency, group);
     }
     group.paymentCount++;
+    group.pendingCancelMinor = addKnown(group.pendingCancelMinor, row.pendingCancelMinor);
+    group.expectedSettlementMinor = addKnown(group.expectedSettlementMinor, row.expectedSettlementMinor);
     accumulate(group.orderKrw, row.sales.orderKrw);
     accumulate(group.chargedMinor, row.sales.chargedMinor);
   }

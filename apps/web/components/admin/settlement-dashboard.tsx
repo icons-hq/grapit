@@ -144,12 +144,12 @@ function ProviderEvidence({ ledger }: { ledger: FinanceLedger }) {
   }
   return <section className="space-y-3 rounded-xl border bg-card p-4" aria-label="결제사 지급 내역">
     <SettlementHeading title="결제사 지급 내역" help="결제사가 정산한 거래 금액에서 결제사 수수료 등 차감액을 뺀 지급액입니다. 고객이 부담한 예매 수수료와 구분합니다. 통장 입금액은 은행 거래 내역으로, 주최사 지급액은 계약의 배분 기준으로 확인합니다." />
-    <p className="text-sm text-muted-foreground">{ledger.query.dateFrom} ~ {ledger.query.dateTo} · {ledger.provider.dateBasis === 'paidOutDate' ? '정산 지급일' : '정산 매출일'} 기준 · 선택한 공연·회차</p>
+    <p className="text-sm text-muted-foreground">토스 수수료 등을 차감한 뒤 결제사가 지급하는 금액입니다. {ledger.query.dateFrom} ~ {ledger.query.dateTo} · {ledger.provider.dateBasis === 'paidOutDate' ? '정산 지급일' : '정산 매출일'} 기준 · 선택한 공연·회차</p>
     {ledger.provider.status === 'not_queried' ? <p className="text-sm text-gray-600">결제사 자료 미조회 · 결제사 지급 내역까지 조회를 눌러주세요.</p>
       : ledger.provider.status === 'failed' ? <p role="alert" className="text-sm text-red-800">결제사 자료 조회 실패 · 지급액 확인이 필요합니다.</p>
       : ledger.provider.status === 'empty' ? <p className="text-sm text-gray-600">조회 완료 · 이 기간의 결제사 지급 내역 0건</p> : <>
         {ledger.provider.status === 'partial' && <p role="alert" className="text-sm text-amber-800">일부 결제사 자료 조회 실패 · 아래 금액은 조회된 자료만 포함합니다.</p>}
-        <div className="grid gap-3 sm:grid-cols-2">{[...totals].map(([currency, total]) => <dl key={currency} className="space-y-1 rounded-lg bg-gray-50 p-3 text-sm"><dt className="font-semibold">{currency} 정산 자료</dt><dd>정산 대상 금액 {money(total.amount, currency)}</dd><dd>{labels.deduction} {money(total.fee, currency)}</dd><dd className="font-semibold">{labels.payout} {money(total.payout, currency)}</dd></dl>)}</div>
+        <div className="grid gap-3 sm:grid-cols-2">{[...totals].map(([currency, total]) => <dl key={currency} className="space-y-1 rounded-lg bg-gray-50 p-3 text-sm"><dt className="font-semibold">{currency} 정산 자료</dt><dd>정산 대상 금액 {money(total.amount, currency)}</dd><dd>{labels.deduction} {money(total.fee, currency)}</dd><dd className="font-semibold">{ledger.provider.status === 'partial' ? '조회된 지급액 소계' : labels.payout} {money(total.payout, currency)}</dd></dl>)}</div>
         <details className="text-sm"><summary className="cursor-pointer py-2 font-medium">정산 거래 {ledger.provider.rows.length}건 보기</summary><ul className="space-y-3">{ledger.provider.rows.map((row) => <li key={row.transactionKey} className="rounded-lg border p-3"><p>{row.reservationNumber} · {money(row.amountMinor, row.currency)} → 지급 {money(row.payoutMinor, row.currency)}</p><p className="text-gray-600">매출일 {row.soldDate} / 지급일 {row.paidOutDate} KST</p><p className="break-all text-xs text-gray-500">거래 {row.transactionKey}</p></li>)}</ul></details>
       </>}
     {ledger.provider.scopes.filter((scope) => scope.status === 'failed').map((scope) => <p key={scope.scope} className="text-sm text-red-800">{scope.scope}: {scope.message}</p>)}
