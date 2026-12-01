@@ -138,10 +138,13 @@ export function buildBackgroundWorkerJob(env) {
               plainEnv('DB_POOL_IDLE_TIMEOUT_MS', '30000'),
               plainEnv('DB_POOL_CONNECTION_TIMEOUT_MS', '5000'),
               plainEnv('BACKGROUND_PROCESSING_ENABLED', 'true'),
+              plainEnv('TOSS_ESCROW_DELIVERY_ENABLED', env.TOSS_ESCROW_DELIVERY_ENABLED === 'true' ? 'true' : 'false'),
               plainEnv('PENDING_PAYMENT_EXPIRATION_SWEEP_INTERVAL_MS', '0'),
               plainEnv('BACKGROUND_WORKER_WINDOW_MS', '30000'),
               ...optionalRuntimeEnv.map(([envName, value]) => plainEnv(envName, value)),
               ...SECRET_BINDINGS.map(([envName, secret]) => secretEnv(envName, secret)),
+              ...(env.TOSS_ESCROW_DELIVERY_ENABLED === 'true'
+                ? [secretEnv('TOSS_ESCROW_SECRET_KEY', 'toss-escrow-secret-key')] : []),
               ...(env.GRABIT_ZONE_DDOS_MONITOR === 'true'
                 ? [secretEnv('GRABIT_ZONE_SECURITY_ANALYTICS', 'grabit-zone-security-analytics')] : []),
               ...(env.TOSS_VIRTUAL_ACCOUNT_REFUND_KEY_CONFIGURED === 'true'

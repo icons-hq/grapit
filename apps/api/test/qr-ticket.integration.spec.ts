@@ -16,6 +16,9 @@ import { createPostgresPoolCleanup } from './helpers/postgres-pool-cleanup.js';
 import { AdminAuditService } from '../src/modules/admin/admin-audit.service.js';
 import type { EmailService } from '../src/modules/auth/email/email.service.js';
 import { QrTicketService } from '../src/modules/ticket/qr-ticket.service.js';
+import { EscrowDeliveryService } from '../src/modules/payment/escrow-delivery.service.js';
+import { EscrowDeliveryStore } from '../src/modules/payment/escrow-delivery.store.js';
+import { restoreDepositedOrder, suspendDepositedOrder } from '../src/modules/payment/virtual-account-inventory.js';
 import { QrReminderDeliveryStore, QR_REMINDER_LEASE_MS } from '../src/modules/ticket/qr-reminder-delivery.js';
 import { FieldCheckInService } from '../src/modules/field-operations/field-check-in.service.js';
 
@@ -70,6 +73,7 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
     emailService?: unknown;
     pgBoss?: unknown;
     configService?: ConfigService;
+    escrowDelivery?: EscrowDeliveryService;
   } = {}) {
     return new QrTicketService(
       input.database ?? db,
@@ -78,6 +82,7 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       { qrTicketReminderPayloadHash: (to: string, email: unknown) => createHash('sha256').update(JSON.stringify({ to, email })).digest('hex'),
         ...(input.emailService ?? { sendQrTicketReminderEmail: vi.fn().mockResolvedValue({ success: true }) }) } as never,
       (input.pgBoss ?? { isAvailable: false }) as never,
+      input.escrowDelivery,
     );
   }
 
@@ -117,6 +122,173 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
   function issueInput(f: Awaited<ReturnType<typeof fixture>>) {
     return { reservationId: f.order.id, paymentId: f.payment.id };
   }
+
+  describe('Toss escrow delivery after local payment completion', () => {
+    async function escrowFixture() {
+      const f = await fixture();
+      const mid = 'tgsangwbzqu';
+      const paidAt = new Date(Date.now() - 10_000);
+      // Older virtual accounts did not persist useEscrow at issuance.
+      await db.update(schema.payments).set({ paidAt, method: 'VIRTUAL_ACCOUNT', providerMetadata: {} }).where(eq(schema.payments.id, f.payment.id));
+      await db.insert(schema.reservationSeats).values(f.items.map(i => ({
+        reservationId: f.order.id, seatId: i.seatKey, tierName: i.tierName, price: i.price, row: i.row, number: i.number,
+      })));
+      const payment = { paymentKey: f.payment.paymentKey, mId: mid, orderId: f.payment.tossOrderId, method: '가상계좌',
+        status: 'DONE', currency: 'KRW', totalAmount: f.payment.amount, balanceAmount: f.payment.amount,
+        useEscrow: true, escrowKey: 'escrow-' + f.payment.id };
+      const escrow = { id: payment.escrowKey, mid, targetId: payment.paymentKey, targetType: 'PAYMENT',
+        status: 'IN_PROGRESS', products: [{ id: 'product-' + f.payment.id }], deliveryIds: [] as string[] };
+      const toss = { virtualAccountMid: mid, queryPayment: vi.fn(async () => payment), queryEscrow: vi.fn(async () => escrow),
+        registerDirectDelivery: vi.fn(async (targetId: string) => ({ id: 'delivery-id', targetId, targetType: 'ESCROW_PRODUCT',
+          deliveryMethod: 'DIRECT', status: 'COMPLETED' })) };
+      const service = new EscrowDeliveryService(db, toss as never, config({ TOSS_ESCROW_DELIVERY_ENABLED: 'true' }));
+      const ledger = () => db.select().from(schema.tossEscrowDeliveries).where(eq(schema.tossEscrowDeliveries.paymentId, f.payment.id));
+      return { f, id: f.payment.id, toss, payment, escrow, service, ledger, paidAt };
+    }
+
+    it('starts on issuance of all seats, even if a preceding recovery check deferred a missing QR', async () => {
+      const { f, id, toss, service, ledger } = await escrowFixture();
+      expect(await service.process(id)).toMatchObject({ outcome: 'waiting', reason: 'QR_NOT_ISSUED' });
+      expect(toss.queryPayment).not.toHaveBeenCalled();
+      const qr = createService({ escrowDelivery: service });
+      const issued = await qr.ensureIssuedTicketsForReservation(issueInput(f));
+      await vi.waitFor(async () => expect(await ledger()).toMatchObject([{ outcome: 'registered', deliveryId: 'delivery-id' }]));
+      expect(toss.registerDirectDelivery).toHaveBeenCalledExactlyOnceWith('product-' + id, f.buyer.name,
+        issued.map(t => t.issuedAt).sort().at(-1)!.slice(0, 19) + '+00:00', expect.stringMatching(/^grabit-escrow-/));
+      await qr.ensureIssuedTicketsForReservation(issueInput(f));
+      expect((await service.process(id)).outcome).toBe('registered');
+      expect(await service.duePayments(100)).not.toContain(id);
+      expect(toss.queryPayment).toHaveBeenCalledTimes(1);
+    });
+
+    it('previews the KST cohort without a ledger write, then reconciles a lost successful POST', async () => {
+      const { f, id, escrow, toss, service, ledger } = await escrowFixture();
+      await db.update(schema.reservations).set({ createdAt: new Date('2026-11-26T15:00:00Z') }).where(eq(schema.reservations.id, f.order.id));
+      const store = new EscrowDeliveryStore(db);
+      expect((await store.virtualAccountsOnDate('2026-11-27')).map(row => row.id)).toContain(id);
+      expect((await store.virtualAccountsOnDate('2026-11-26')).map(row => row.id)).not.toContain(id);
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      expect(await service.preview(id)).toEqual({ outcome: 'ready', useEscrow: true });
+      expect(await ledger()).toEqual([]);
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+      toss.registerDirectDelivery.mockImplementationOnce(async () => {
+        escrow.deliveryIds.push('accepted-before-timeout');
+        throw new TypeError('connection lost');
+      });
+      expect((await service.process(id)).outcome).toBe('retry');
+      expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'already_registered', deliveryId: 'accepted-before-timeout' });
+      expect(toss.registerDirectDelivery).toHaveBeenCalledTimes(1);
+    });
+
+    it('serializes concurrent sends and keeps the idempotency key across retries', async () => {
+      const { f, id, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      toss.registerDirectDelivery.mockRejectedValueOnce(new TypeError('unavailable'));
+      expect((await service.process(id)).outcome).toBe('retry');
+      const result = await Promise.all([service.process(id, 'operator'), service.process(id, 'operator')]);
+      expect(result.map(r => r.outcome)).toContain('registered');
+      expect(toss.registerDirectDelivery.mock.calls).toHaveLength(2);
+      expect(toss.registerDirectDelivery.mock.calls[0]).toEqual(toss.registerDirectDelivery.mock.calls[1]);
+    });
+
+    it('requires review when the recipient changed after a POST with an unknown result', async () => {
+      const { f, id, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      toss.registerDirectDelivery.mockRejectedValueOnce(new TypeError('connection lost'));
+      expect((await service.process(id)).outcome).toBe('retry');
+      await db.update(schema.users).set({ name: '다른 수령인' }).where(eq(schema.users.id, f.buyer.id));
+      expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'review', reason: 'DELIVERY_DETAILS_CHANGED' });
+      expect(toss.registerDirectDelivery).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks a reopened escrow when the bank restores the same payment and approval timestamp', async () => {
+      const { f, id, paidAt, escrow, payment, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      expect((await service.process(id)).outcome).toBe('registered');
+      await suspendDepositedOrder(db, id, f.order.id, new Date());
+      expect((await service.process(id)).outcome).toBe('ineligible');
+      await restoreDepositedOrder(db, id, f.order.id, paidAt);
+      payment.escrowKey = escrow.id = 'reopened-escrow';
+      escrow.products = [{ id: 'reopened-product' }];
+      expect(await service.duePayments(100)).toContain(id);
+      expect((await service.process(id)).outcome).toBe('registered');
+      expect(toss.registerDirectDelivery.mock.calls.map(call => call[0])).toEqual(['product-' + id, 'reopened-product']);
+    });
+
+    it('holds unverified payment, recipient and product states and rechecks a concurrent refund before POST', async () => {
+      const { f, id, escrow, payment, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      for (const override of [{ mId: 'other' }, { balanceAmount: 0 }, { status: 'WAITING_FOR_DEPOSIT' }, { useEscrow: false }]) {
+        toss.queryPayment.mockResolvedValueOnce({ ...payment, ...override });
+        expect((await service.preview(id)).outcome).not.toBe('ready');
+      }
+      for (const override of [{ targetId: 'other' }, { status: 'CANCEL_REQUESTED' }, { status: 'CONFIRMED' },
+        { status: 'CANCELED' }, { products: [{ id: 'one' }, { id: 'two' }] }]) {
+        toss.queryEscrow.mockResolvedValueOnce({ ...escrow, ...override });
+        expect((await service.preview(id)).outcome).not.toBe('ready');
+      }
+      await db.update(schema.reservations).set({ addonAmount: 1000 }).where(eq(schema.reservations.id, f.order.id));
+      expect(await service.preview(id)).toMatchObject({ reason: 'ONSITE_ADDON' });
+      await db.update(schema.reservations).set({ addonAmount: 0 }).where(eq(schema.reservations.id, f.order.id));
+      await db.update(schema.users).set({ name: ' ' }).where(eq(schema.users.id, f.buyer.id));
+      expect(await service.preview(id)).toMatchObject({ reason: 'RECEIVER_UNVERIFIED' });
+      await db.update(schema.users).set({ name: 'Buyer' }).where(eq(schema.users.id, f.buyer.id));
+      toss.queryEscrow.mockImplementationOnce(async () => {
+        await db.insert(schema.refunds).values({ reservationId: f.order.id, paymentId: id, provider: 'CARD', status: 'requested' });
+        return escrow;
+      });
+      expect(await service.process(id)).toMatchObject({ outcome: 'review', reason: 'REFUND_HISTORY' });
+      toss.queryPayment.mockResolvedValueOnce({ ...payment, useEscrow: false });
+      expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'ineligible', reason: 'NOT_ESCROW' });
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+    });
+
+    it('defers the POST while an uncommitted cancellation owns the reservation', async () => {
+      const { f, id, escrow, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      let cancellation: Awaited<ReturnType<typeof prepareCancellation>> | undefined;
+      toss.queryEscrow.mockImplementationOnce(async () => {
+        cancellation = await prepareCancellation(f, f.items[0]!.id, new Date());
+        return escrow;
+      });
+      try {
+        expect(await service.process(id)).toMatchObject({ outcome: 'retry', reason: 'ORDER_OR_CLAIM_BUSY' });
+        expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+        await cancellation!.query('COMMIT');
+      } catch (error) {
+        await cancellation?.query('ROLLBACK');
+        throw error;
+      } finally {
+        cancellation?.release();
+      }
+      expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'waiting', reason: 'QR_NOT_ISSUED' });
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+    });
+
+    it('keeps a concurrent cancellation from revoking the QR during the direct delivery POST', async () => {
+      const { f, id, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      toss.registerDirectDelivery.mockImplementationOnce(async targetId => {
+        await released;
+        return { id: 'delivered', targetId, targetType: 'ESCROW_PRODUCT', deliveryMethod: 'DIRECT', status: 'COMPLETED' };
+      });
+      const sending = service.process(id);
+      await vi.waitFor(() => expect(toss.registerDirectDelivery).toHaveBeenCalledTimes(1));
+      const cancellation = prepareCancellation(f, f.items[0]!.id, new Date());
+      try {
+        await waitForLockWait('FOR UPDATE OF r, p, ti');
+        expect(await activeCredentials(f.items[0]!.id)).toHaveLength(1);
+      } finally {
+        release();
+        const client = await cancellation;
+        try { await client.query('COMMIT'); } finally { client.release(); }
+      }
+      expect(await sending).toMatchObject({ outcome: 'registered', deliveryId: 'delivered' });
+      expect(await activeCredentials(f.items[0]!.id)).toHaveLength(0);
+    });
+  });
 
   async function activeCredentials(ticketItemId: string) {
     return db.select().from(schema.tickets)

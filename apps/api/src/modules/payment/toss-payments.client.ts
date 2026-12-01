@@ -11,6 +11,8 @@ import { issueVirtualAccountMetadata, openRefundAccount, virtualAccountRefundCon
 export const TOSS_CONFIRM_TIMEOUT_MS = 30_000;
 export const TOSS_CANCEL_TIMEOUT_MS = 60_000;
 export const TOSS_QUERY_TIMEOUT_MS = 15_000;
+/** Only the final digital delivery POST shares a lock with refund preparation. */
+const TOSS_ESCROW_SUBMIT_TIMEOUT_MS = 2_000;
 
 /**
  * Confirm failures whose provider outcome is unknown: the approval may or may
@@ -41,6 +43,18 @@ const tossPaymentResponseSchema = z.object({
   approvedAt: z.string().nullable().optional(),
 }).passthrough();
 
+const tossEscrowSchema = z.object({
+  id: z.string().min(1), mid: z.string().min(1), targetId: z.string().min(1), targetType: z.literal('PAYMENT'),
+  status: z.enum(['IN_PROGRESS', 'CANCEL_REQUESTED', 'CONFIRMED', 'CANCELED']),
+  products: z.array(z.object({ id: z.string().min(1) })),
+  deliveryIds: z.array(z.string().min(1).max(64)),
+});
+
+const tossDeliverySchema = z.object({
+  id: z.string().min(1).max(64), targetId: z.string().min(1), targetType: z.literal('ESCROW_PRODUCT'),
+  deliveryMethod: z.literal('DIRECT'), status: z.literal('COMPLETED'),
+});
+
 /**
  * Returns the payment when the body has the minimal Toss payment shape
  * (paymentKey, orderId, status, totalAmount), otherwise null. A malformed
@@ -61,6 +75,7 @@ export interface TossPaymentResponse {
   easyPay?: { provider?: string | null } | null;
   isPartialCancelable?: boolean;
   useEscrow?: boolean;
+  escrowKey?: string | null;
   totalAmount: number;
   currency?: string;
   balanceAmount?: number;
@@ -99,7 +114,7 @@ function minimizeVirtualAccountSnapshot(payment: TossPaymentResponse): TossPayme
   return { paymentKey: payment.paymentKey, orderId: payment.orderId, method: payment.method,
     mId: payment.mId, currency: payment.currency, totalAmount: payment.totalAmount, balanceAmount: payment.balanceAmount,
     status: payment.status, lastTransactionKey: payment.lastTransactionKey, approvedAt: payment.approvedAt, isPartialCancelable: payment.isPartialCancelable,
-    useEscrow: payment.useEscrow,
+    useEscrow: payment.useEscrow, escrowKey: payment.escrowKey,
     cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired } };
 }
 
@@ -191,12 +206,14 @@ export function isTossConfirmOutcomeUnknown(error: unknown): boolean {
 @Injectable()
 export class TossPaymentsClient {
   private readonly secretKey: string;
+  private readonly escrowSecretKey: string;
   private readonly overseasCardSecretKey: string;
   private readonly foreignEasyPaySecretKey: string;
   private readonly baseUrl = 'https://api.tosspayments.com/v1';
 
   constructor(private readonly configService: ConfigService) {
     this.secretKey = this.configService.get<string>('TOSS_SECRET_KEY', '');
+    this.escrowSecretKey = (this.configService.get<string>('TOSS_ESCROW_SECRET_KEY') ?? '').trim();
     this.overseasCardSecretKey =
       this.configService.get<string>('TOSS_OVERSEAS_CARD_SECRET_KEY', '');
     this.foreignEasyPaySecretKey =
@@ -488,6 +505,42 @@ export class TossPaymentsClient {
 
     // TODO: zod 스키마로 런타임 검증 추가 (현재는 타입 단언만 수행)
     return minimizeVirtualAccountSnapshot(data as TossPaymentResponse);
+  }
+
+  private async escrowRequest<T>(path: string, schema: z.ZodType<T>, body?: {
+    data: unknown; idempotencyKey: string;
+  }): Promise<T> {
+    // The order widget key authorizes GET /v1/payments but not additional-service APIs.
+    const key = this.escrowSecretKey || this.secretKey;
+    if (!/^(test|live)_sk_.+/.test(key) || key.startsWith('test_') !== this.secretKey.startsWith('test_')) {
+      throw new TossPaymentError('ESCROW_SECRET_KEY_REQUIRED', '국내 MID의 같은 환경 API 개별 연동 시크릿 키가 필요합니다');
+    }
+    const response = await fetch(`https://api.tosspayments.com/v2/${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Basic ' + Buffer.from(key + ':').toString('base64'), 'Content-Type': 'application/json',
+        ...(body && { 'Idempotency-Key': body.idempotencyKey }) },
+      signal: AbortSignal.timeout(body ? TOSS_ESCROW_SUBMIT_TIMEOUT_MS : TOSS_QUERY_TIMEOUT_MS),
+      ...(body && { body: JSON.stringify(body.data) }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw this.toPaymentError(data?.error, '토스 에스크로 요청에 실패했습니다', response.status);
+    }
+    const parsed = schema.safeParse(data?.entityBody);
+    if (!parsed.success) throw new TossPaymentError('INVALID_PROVIDER_RESPONSE', '에스크로 응답 형식을 확인할 수 없습니다');
+    return parsed.data;
+  }
+
+  queryEscrow(escrowKey: string) {
+    return this.escrowRequest(`escrows/${encodeURIComponent(escrowKey)}`, tossEscrowSchema);
+  }
+
+  registerDirectDelivery(targetId: string, receiverName: string, receivedAt: string, idempotencyKey: string) {
+    return this.escrowRequest('deliveries', tossDeliverySchema, {
+      data: { targetType: 'ESCROW_PRODUCT', targetId, deliveryMethod: 'DIRECT',
+        direct: { receivedAt, receiverName, receiverRelation: 'BUYER' } },
+      idempotencyKey,
+    });
   }
 
   /**

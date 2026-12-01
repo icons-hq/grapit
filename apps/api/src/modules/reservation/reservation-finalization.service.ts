@@ -2220,7 +2220,9 @@ export class ReservationFinalizationService {
       totalAmount: input.reservation.totalAmount,
       approvedAt: input.providerPayment.approvedAt ?? new Date().toISOString(),
       asyncStatus: 'sync',
-      providerMetadata: isOverseasCard ? createOverseasCardProviderMetadata() : null,
+      providerMetadata: isOverseasCard ? createOverseasCardProviderMetadata()
+        : input.expectation.route === 'DOMESTIC' && typeof input.providerPayment.useEscrow === 'boolean'
+          ? { useEscrow: input.providerPayment.useEscrow } : null,
       ...(providerCharge
         ? {
             providerChargeCurrency: providerCharge.currency,

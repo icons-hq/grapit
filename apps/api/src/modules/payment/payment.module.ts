@@ -6,7 +6,7 @@ import { QueueModule } from '../queue/queue.module.js';
 import { TicketModule } from '../ticket/ticket.module.js';
 import { PaymentController } from './payment.controller.js';
 import { PaymentWebhookController } from './payment-webhook.controller.js';
-import { TossPaymentsClient } from './toss-payments.client.js';
+import { TossPaymentsModule } from './toss-payments.module.js';
 import { PaymentService } from './payment.service.js';
 import { TossWebhookGuard } from './toss-webhook.guard.js';
 import { ProviderChargeQuoteService } from './provider-charge-quote.service.js';
@@ -16,17 +16,16 @@ import { AbandonedPaymentHandoffService } from './abandoned-payment-handoff.serv
   // QueueModule provides the QueueService of the AdmissionGuard on the provider
   // handoff; imported explicitly like BookingModule does for its guard.
   // FeatureFlagsModule backs the Sitewide Booking Gate on the handoff.
-  imports: [BookingModule, TicketModule, CancellationModule, QueueModule, FeatureFlagsModule],
+  imports: [BookingModule, TicketModule, CancellationModule, QueueModule, FeatureFlagsModule, TossPaymentsModule],
   controllers: [PaymentController, PaymentWebhookController],
   providers: [
-    TossPaymentsClient,
     PaymentService,
     TossWebhookGuard,
     ProviderChargeQuoteService,
     AbandonedPaymentHandoffService,
   ],
   exports: [
-    TossPaymentsClient,
+    TossPaymentsModule,
     PaymentService,
     ProviderChargeQuoteService,
     AbandonedPaymentHandoffService,

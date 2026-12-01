@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "account-merge": "node dist/ops/account-merge.cli.js",
+    "escrow-delivery": "node dist/ops/escrow-delivery.cli.js",
     "seed": "node src/database/seed.mjs"
   },
   "dependencies": {

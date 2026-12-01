@@ -606,6 +606,8 @@ Admin booking list (`GET /api/v1/admin/bookings`): list and aggregate reads run 
 
 ### 7.1 QR Ticket Model
 
+When enabled, issuance of all seat QR credentials starts Toss escrow delivery registration for domestic digital ticket orders. The API and pg-boss worker share a per-payment claim and reconcile existing provider deliveries before retrying. See the [Toss escrow operations runbook](runbooks/toss-virtual-account.md#qr-티켓-에스크로-전달-등록).
+
 `TicketModule` owns QR issue/read/verify.
 
 - QR credentials are seat-level: each Ticket Item has at most one active `tickets` row (`tickets.ticket_item_id`, unique partial index `idx_tickets_ticket_item_active`), per ADR 0001/0003. A reservation with several seats therefore has several independent QR credentials.
