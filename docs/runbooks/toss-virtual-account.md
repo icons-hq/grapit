@@ -71,6 +71,8 @@ gcloud scheduler jobs create http grabit-verify-deposits-every-minute \
 
 ### 설정과 기존 누락 건 대조
 
+토스 결제·에스크로 상태 조회는 주문 잠금 밖에서 실행한다. 전달 접수 직전에 예매와 결제 행을 잠그고 QR·환불 상태를 다시 확인한다. 취소가 먼저 시작됐으면 워커가 나중에 확인한다. 전달 접수가 먼저 시작됐으면 같은 주문의 취소가 토스 응답을 기다린다. 전달 요청의 제한 시간은 2초이며, 응답 유실 시에는 토스 등록 여부를 조회한다.
+
 국내 MID의 **API 개별 연동 시크릿 키**를 서버 전용 `TOSS_ESCROW_SECRET_KEY`에 연결한다. 기존 `TOSS_SECRET_KEY`는 원결제 조회에 쓴다. 운영 키는 Secret Manager의 `toss-escrow-secret-key`에 보관하고 API와 워커 실행 계정에 읽기 권한을 준다. 기존 누락 건의 미리보기를 확인한 뒤 GitHub 저장소 변수 `TOSS_ESCROW_DELIVERY_ENABLED=true`로 배포하면 양쪽 런타임에서 자동 등록이 활성화된다. 기본값은 `false`다. [토스 API 키 안내](https://docs.tosspayments.com/reference/using-api/api-keys)
 
 API 빌드 후 조회할 환경의 DB와 두 시크릿 키를 서버 환경에 주입한다. 다음 명령은 한국시간 예매 생성일에 해당하는 Grabit 가상계좌를 대조한다. 기본 미리보기는 읽기 전용 DB 세션과 토스 GET만 사용한다. 출력에는 운영에 필요한 예매번호, 에스크로 여부, 처리 결과와 사유가 담긴다.

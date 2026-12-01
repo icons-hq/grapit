@@ -242,6 +242,52 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'ineligible', reason: 'NOT_ESCROW' });
       expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
     });
+
+    it('defers the POST while an uncommitted cancellation owns the reservation', async () => {
+      const { f, id, escrow, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      let cancellation: Awaited<ReturnType<typeof prepareCancellation>> | undefined;
+      toss.queryEscrow.mockImplementationOnce(async () => {
+        cancellation = await prepareCancellation(f, f.items[0]!.id, new Date());
+        return escrow;
+      });
+      try {
+        expect(await service.process(id)).toMatchObject({ outcome: 'retry', reason: 'ORDER_OR_CLAIM_BUSY' });
+        expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+        await cancellation!.query('COMMIT');
+      } catch (error) {
+        await cancellation?.query('ROLLBACK');
+        throw error;
+      } finally {
+        cancellation?.release();
+      }
+      expect(await service.process(id, 'operator')).toMatchObject({ outcome: 'waiting', reason: 'QR_NOT_ISSUED' });
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+    });
+
+    it('keeps a concurrent cancellation from revoking the QR during the direct delivery POST', async () => {
+      const { f, id, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      toss.registerDirectDelivery.mockImplementationOnce(async targetId => {
+        await released;
+        return { id: 'delivered', targetId, targetType: 'ESCROW_PRODUCT', deliveryMethod: 'DIRECT', status: 'COMPLETED' };
+      });
+      const sending = service.process(id);
+      await vi.waitFor(() => expect(toss.registerDirectDelivery).toHaveBeenCalledTimes(1));
+      const cancellation = prepareCancellation(f, f.items[0]!.id, new Date());
+      try {
+        await waitForLockWait('FOR UPDATE OF r, p, ti');
+        expect(await activeCredentials(f.items[0]!.id)).toHaveLength(1);
+      } finally {
+        release();
+        const client = await cancellation;
+        try { await client.query('COMMIT'); } finally { client.release(); }
+      }
+      expect(await sending).toMatchObject({ outcome: 'registered', deliveryId: 'delivered' });
+      expect(await activeCredentials(f.items[0]!.id)).toHaveLength(0);
+    });
   });
 
   async function activeCredentials(ticketItemId: string) {

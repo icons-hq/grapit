@@ -11,6 +11,8 @@ import { issueVirtualAccountMetadata, openRefundAccount, virtualAccountRefundCon
 export const TOSS_CONFIRM_TIMEOUT_MS = 30_000;
 export const TOSS_CANCEL_TIMEOUT_MS = 60_000;
 export const TOSS_QUERY_TIMEOUT_MS = 15_000;
+/** Only the final digital delivery POST shares a lock with refund preparation. */
+const TOSS_ESCROW_SUBMIT_TIMEOUT_MS = 2_000;
 
 /**
  * Confirm failures whose provider outcome is unknown: the approval may or may
@@ -517,7 +519,7 @@ export class TossPaymentsClient {
       method: body ? 'POST' : 'GET',
       headers: { Authorization: 'Basic ' + Buffer.from(key + ':').toString('base64'), 'Content-Type': 'application/json',
         ...(body && { 'Idempotency-Key': body.idempotencyKey }) },
-      signal: AbortSignal.timeout(TOSS_QUERY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(body ? TOSS_ESCROW_SUBMIT_TIMEOUT_MS : TOSS_QUERY_TIMEOUT_MS),
       ...(body && { body: JSON.stringify(body.data) }),
     });
     const data = await response.json();

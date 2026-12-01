@@ -59,8 +59,8 @@ export class EscrowDeliveryStore {
     return rows;
   }
 
-  async readOrder(paymentId: string) {
-    const { rows } = await this.db.execute<TicketDeliveryOrder>(sql`
+  async readOrder(paymentId: string, db: Pick<DrizzleDB, 'execute'> = this.db) {
+    const { rows } = await db.execute<TicketDeliveryOrder>(sql`
       SELECT p.id AS "paymentId", p.payment_key AS "paymentKey", p.toss_order_id AS "orderId",
         p.method, p.amount, ${confirmationTime} AS "confirmedAt", btrim(u.name) AS "receiverName", ${receiptTime} AS "receivedAt",
         CASE
@@ -118,6 +118,27 @@ export class EscrowDeliveryStore {
       .returning({ hash: table.requestHash });
     if (!claim) return 'lost';
     return claim.hash === requestHash ? 'ready' : 'changed';
+  }
+
+  async submitUnderOrderLock(
+    paymentId: string,
+    claimToken: string,
+    submit: (order: NonNullable<Awaited<ReturnType<EscrowDeliveryStore['readOrder']>>>) => Promise<EscrowDeliveryResult>,
+  ): Promise<EscrowDeliveryResult> {
+    return this.db.transaction(async tx => {
+      // Bound the lock on the server too, in case Cloud Run suspends the API after the receipt response.
+      await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '5s'`);
+      const locked = await tx.execute(sql`
+        SELECT r.id FROM reservations r JOIN payments p ON p.reservation_id = r.id
+        JOIN toss_escrow_deliveries d ON d.payment_id = p.id
+        WHERE p.id = ${paymentId} AND d.claim_token = ${claimToken} AND d.next_attempt_at > clock_timestamp()
+        FOR SHARE OF r, p, d SKIP LOCKED`);
+      if (!locked.rows.length) return { outcome: 'retry', reason: 'ORDER_OR_CLAIM_BUSY' };
+      // A separate READ COMMITTED statement sees a cancellation that committed just before we took the lock.
+      const order = await this.readOrder(paymentId, tx);
+      if (!order) return { outcome: 'retry', reason: 'PAYMENT_CHANGED' };
+      return submit(order);
+    });
   }
 
   async previousResult(paymentId: string): Promise<EscrowDeliveryResult> {

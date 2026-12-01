@@ -116,24 +116,28 @@ export class EscrowDeliveryService {
     if (escrow.deliveryIds.length === 1) return { outcome: 'already_registered', deliveryId: escrow.deliveryIds[0] };
     if (!claimToken) return { outcome: 'ready' };
 
-    // Re-check local cancellation, QR validity and the claim after the two external reads.
-    const current = await this.store.readOrder(order.paymentId);
-    if (!current || current.confirmedAt?.getTime() !== order.confirmedAt?.getTime() || current.orderId !== order.orderId
-      || current.amount !== order.amount || current.paymentKey !== order.paymentKey) {
-      return { outcome: 'retry', reason: 'PAYMENT_CHANGED' };
-    }
-    const hold = localHold(current);
-    if (hold) return hold;
-    if (!current.receivedAt) return { outcome: 'waiting', reason: 'QR_NOT_ISSUED' };
+    if (!order.receivedAt) return { outcome: 'waiting', reason: 'QR_NOT_ISSUED' };
     const targetId = escrow.products[0]!.id;
-    const receivedAt = current.receivedAt.toISOString().slice(0, 19) + '+00:00';
+    const receivedAt = order.receivedAt.toISOString().slice(0, 19) + '+00:00';
     const key = 'grabit-escrow-' + createHash('sha256').update(JSON.stringify([escrow.id, targetId])).digest('hex');
-    const hash = createHash('sha256').update(JSON.stringify([key, current.receiverName, receivedAt])).digest('hex');
+    const hash = createHash('sha256').update(JSON.stringify([key, order.receiverName, receivedAt])).digest('hex');
+    // Persist the exact request identity before sending, even if the subsequent transaction loses its connection.
     const submission = await this.store.beginSubmission(order.paymentId, claimToken, hash);
     if (submission === 'lost') return { outcome: 'retry', reason: 'CLAIM_LOST' };
     if (submission === 'changed') return { outcome: 'review', reason: 'DELIVERY_DETAILS_CHANGED' };
-    const delivery = await this.toss.registerDirectDelivery(targetId, current.receiverName, receivedAt, key);
-    if (delivery.targetId !== targetId) return { outcome: 'retry', reason: 'DELIVERY_TARGET_MISMATCH' };
-    return { outcome: 'registered', deliveryId: delivery.id };
+    return this.store.submitUnderOrderLock(order.paymentId, claimToken, async current => {
+      if (current.confirmedAt?.getTime() !== order.confirmedAt?.getTime() || current.orderId !== order.orderId
+        || current.amount !== order.amount || current.paymentKey !== order.paymentKey) {
+        return { outcome: 'retry', reason: 'PAYMENT_CHANGED' };
+      }
+      const hold = localHold(current);
+      if (hold) return hold;
+      if (current.receiverName !== order.receiverName || current.receivedAt?.getTime() !== order.receivedAt?.getTime()) {
+        return { outcome: 'review', reason: 'DELIVERY_DETAILS_CHANGED' };
+      }
+      const delivery = await this.toss.registerDirectDelivery(targetId, current.receiverName, receivedAt, key);
+      if (delivery.targetId !== targetId) return { outcome: 'retry', reason: 'DELIVERY_TARGET_MISMATCH' };
+      return { outcome: 'registered', deliveryId: delivery.id };
+    });
   }
 }
