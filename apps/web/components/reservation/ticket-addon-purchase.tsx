@@ -9,7 +9,7 @@ import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
 import { Button } from '@/components/ui/button';
 import { getVisibleCopy } from '@/lib/i18n/visible-copy';
 import { apiClient } from '@/lib/api-client';
-import { getTicketAddonCopy } from '@/lib/booking/ticket-addon-copy';
+import { completedRefundLabel, getTicketAddonCopy } from '@/lib/booking/ticket-addon-copy';
 import { useBookingStore } from '@/stores/use-booking-store';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -72,7 +72,7 @@ function TicketAddonSelection({ reservation, ticketId, locale, canBuy }: Props) 
           <Button type="button" disabled={!selected.length} onClick={proceed}>{copy.next} · {money(selected.reduce((sum, item) => sum + item.price, 0))}</Button>
         </> : <p className="text-sm text-muted-foreground">{copy.empty}</p>}
     {data.orders.filter(order => order !== pending).map(order => {
-      const status = order.refundStatus === 'failed' ? copy.failed : order.refundStatus === 'completed' ? copy.refunded
+      const status = order.refundStatus === 'failed' ? copy.failed : order.refundStatus === 'completed' ? completedRefundLabel(locale, order.refundableAmount)
         : order.refundStatus ? copy.refunding : order.status === 'CONFIRMED' ? copy.paid : copy.cancelled;
       return <p key={order.orderId} className="text-sm">{status} · {money(order.refundableAmount ?? order.amount)}</p>;
     })}

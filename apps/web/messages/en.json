@@ -854,6 +854,7 @@
       "cancellationFee": "Cancellation fee",
       "serviceFeeRefund": "Service fee refund",
       "refundTimingNotice": "Refund posting speed can vary by payment method and card issuer.",
+      "cardRefundTimingNotice": "After a card payment is captured, or if only part of it is cancelled, the refund usually takes 3–4 business days to appear on your statement or in your debit card account.",
       "delayedReopenNotice": "Cancelled seats may not reopen immediately and may return to sale shortly.",
       "releaseWindow": "Cancelled seats may reopen randomly between {min} and {max} minutes.",
       "close": "Close",

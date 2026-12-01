@@ -49,8 +49,19 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
   async function handleCancel(reason: string, expected?: CancellationExpectation) {
     try {
       const result = await cancelMutation.mutateAsync({ id, reason, expected });
-      if (result.refundTimeline?.currentState === 'FAILED') throw new Error(cancellationCopy.unknown);
-      toast.success(result.refundTimeline?.operatorReview ? cancellationCopy.reviewTitle : cancellationCopy.requested);
+      const timeline = result.refundTimeline;
+      if (timeline?.currentState === 'FAILED') throw new Error(cancellationCopy.unknown);
+      if (timeline?.operatorReview) {
+        toast.success(cancellationCopy.reviewTitle);
+      } else if (timeline?.currentState === 'COMPLETED') {
+        const copy = getVisibleCopy(locale).reservation;
+        // The response covers the ticket payment. Separate add-ons have their own receipts.
+        toast.success(result.refundableAmount > 0
+          ? `${getBuyerRefundCopy(locale).ticket} · ${copy.refund.steps.completed.label}`
+          : copy.status.cancelled);
+      } else {
+        toast.success(cancellationCopy.requested);
+      }
       await refetch();
     } catch (error) {
       toast.error(error instanceof ApiClientError && error.statusCode === 409

@@ -28,7 +28,7 @@ import { RefundTimeline } from '@/components/reservation/refund-timeline';
 import { SeatHighlightLabel } from '@/components/reservation/seat-highlight-label';
 import { TicketEmailDeliveryPanel } from '@/components/reservation/ticket-email-delivery-panel';
 import { TicketAddonPurchase } from './ticket-addon-purchase';
-import { getBuyerRefundCopy, getTicketAddonCopy, refundProductLabel } from '@/lib/booking/ticket-addon-copy';
+import { completedRefundLabel, getBuyerRefundCopy, getTicketAddonCopy, refundProductLabel } from '@/lib/booking/ticket-addon-copy';
 import { TicketBenefitCoupons } from '@/components/reservation/ticket-benefit-coupons';
 import { AreunGlPerformancePromo } from '@/components/promo/areun-gl-promo';
 import { useRefundPreview } from '@/hooks/use-reservations';
@@ -670,12 +670,21 @@ export function ReservationDetailView({
   const addonCopy = getTicketAddonCopy(benefitLocale);
   const ticketRefundCompleted = reservation.refundTimeline?.currentState === 'COMPLETED' ||
     (!reservation.refundTimeline && reservation.status === 'CANCELLED' && ['CANCELED', 'PARTIAL_CANCELED'].includes(reservation.paymentInfo?.status ?? ''));
+  const providerAmountKrw = reservation.refundProviderAmount?.currency === 'KRW' ? reservation.refundProviderAmount.amountMinor : null;
+  const recordedTicketAmount = hasCompletedCancellation ? ticketItemRefundTotal : reservation.ticketRefundAmount;
+  const confirmedTicketAmount = ticketRefundCompleted ? providerAmountKrw ?? recordedTicketAmount ?? null : null;
+  const ticketMethod = reservation.paymentInfo?.method ?? reservation.paymentMethod ?? savedPaymentMethod?.method;
+  const ticketCurrency = reservation.refundProviderAmount?.currency ?? reservation.paymentInfo?.providerChargeQuote?.currency ?? savedPaymentMethod?.currency;
+  const showCardRefundTiming = ticketRefundCompleted && ticketCurrency === 'KRW' &&
+    (ticketMethod === 'CARD' || ticketMethod === '카드') &&
+    (confirmedTicketAmount ?? 0) > 0;
+  const refundTiming = showCardRefundTiming ? copy.cancel.cardRefundTimingNotice : copy.cancel.refundTimingNotice;
   const allRefundsCompleted = ticketRefundCompleted &&
     receipts.every(receipt => receipt.status === 'completed');
   const receiptTotal = receipts.length && reservation.ticketRefundAmount != null && receipts.every(r => r.refundableAmount !== null)
     ? receipts.reduce((sum, r) => sum + r.refundableAmount!, reservation.ticketRefundAmount) : null;
   const receiptBadge = reservation.refundTimeline?.currentState === 'FAILED' || receipts.some(r => r.status === 'failed')
-    ? addonCopy.failed : allRefundsCompleted ? addonCopy.refunded : addonCopy.refunding;
+    ? addonCopy.failed : allRefundsCompleted ? completedRefundLabel(benefitLocale, receiptTotal) : addonCopy.refunding;
   const showRefundTimeline = Boolean(reservation.refundTimeline);
   const hasExpectedDepositAt =
     Boolean(reservation.refundTimeline?.expectedDepositAt) && showRefundTimeline;
@@ -1015,10 +1024,11 @@ export function ReservationDetailView({
                   {copy.cancel.title}
                 </h2>
                 <p className="text-sm text-gray-700">
-                  {copy.cancel.description}
+                  {receipts.length ? refundCopy.separatePosting : ticketRefundCompleted ? refundTiming : copy.cancel.description}
                 </p>
               </div>
               <Badge
+                role="status"
                 className={
                   reservation.status === 'CANCELLED'
                     ? 'bg-[#FEF2F2] text-[#C62828] border-transparent'
@@ -1031,28 +1041,29 @@ export function ReservationDetailView({
 
             <div className="rounded-xl border border-white/80 bg-white/90 p-4">
               {receipts.length > 0 ? <div className="space-y-3">
-                <h3 className="font-semibold">{allRefundsCompleted ? refundCopy.confirmedTotal : refundCopy.charges}</h3>
-                {receiptTotal !== null && <InfoRow label={allRefundsCompleted ? addonCopy.refunded : refundCopy.total}
+                <h3 className="font-semibold">{refundCopy.charges}</h3>
+                {receiptTotal !== null && <InfoRow label={allRefundsCompleted ? refundCopy.confirmedTotal : refundCopy.total}
                   value={formatPrice(receiptTotal, locale)} />}
                 <InfoRow label={refundCopy.ticket} value={[
                   reservation.ticketRefundAmount == null ? null : formatPrice(reservation.ticketRefundAmount, locale),
                   reservation.refundProviderAmount?.currency === 'USD' ? `USD ${reservation.refundProviderAmount.amountDecimal}` : null,
-                  ticketRefundCompleted ? addonCopy.refunded :
+                  ticketRefundCompleted ? completedRefundLabel(benefitLocale, reservation.ticketRefundAmount) :
                     reservation.refundTimeline?.currentState === 'FAILED' ? addonCopy.failed : addonCopy.refunding,
                 ].filter(Boolean).join(' · ')} />
                 {receipts.map(receipt => <div key={receipt.reservationNumber} className="border-t pt-2 text-sm">
                   <p className="font-medium">{refundProductLabel(receipt.products, benefitLocale)}</p>
-                  <p className="text-gray-600">{receipt.reservationNumber} · {receipt.status === 'completed' ? addonCopy.refunded :
+                  <p className="text-gray-600">{receipt.reservationNumber} · {receipt.status === 'completed' ? completedRefundLabel(benefitLocale, receipt.refundableAmount) :
                     receipt.status === 'failed' ? addonCopy.failed : addonCopy.refunding}
                     {receipt.refundableAmount !== null && ` · ${formatPrice(receipt.refundableAmount, locale)}`}
                     {receipt.providerRefund?.currency === 'USD' && ` · USD ${receipt.providerRefund.amountDecimal}`}</p>
                 </div>)}
               </div> : <InfoRow
-                label={copy.cancel.refundAmount}
-                value={displayedRefundValue}
+                label={confirmedTicketAmount !== null ? refundCopy.confirmedTotal : copy.cancel.refundAmount}
+                value={confirmedTicketAmount !== null ? formatPrice(confirmedTicketAmount, locale) : displayedRefundValue}
                 valueClassName={displayedRefundValueClassName}
               />}
-              {!receipts.length && reservation.refundProviderAmount && <InfoRow label={cancellationCopy.completedTotal}
+              {!receipts.length && reservation.refundProviderAmount &&
+                (reservation.refundProviderAmount.currency !== 'KRW' || confirmedTicketAmount === null) && <InfoRow label={cancellationCopy.completedTotal}
                 value={`${reservation.refundProviderAmount.currency} ${reservation.refundProviderAmount.amountDecimal}`} />}
               <Separator />
               <InfoRow
@@ -1071,9 +1082,7 @@ export function ReservationDetailView({
             </div>
 
             <div className="space-y-2 rounded-xl border border-[#E5D9FF] bg-white/85 p-4">
-              <p className="text-sm text-gray-700">
-                {copy.cancel.refundTimingNotice}
-              </p>
+              {(receipts.length > 0 || !ticketRefundCompleted) && <p className="text-sm text-gray-700">{refundTiming}</p>}
               <p className="text-sm text-gray-700">{copy.cancel.delayedReopenNotice}</p>
             </div>
           </CardContent>
