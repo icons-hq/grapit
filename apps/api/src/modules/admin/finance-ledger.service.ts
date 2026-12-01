@@ -205,6 +205,7 @@ function dateChunks(from: string, to: string, asOf: string): Array<[string, stri
 
 function emptyAmounts(): FinanceAmounts {
   return { originalOrderKrw: 0, confirmedPaymentKrw: 0, confirmedRefundKrw: 0, pendingRefundKrw: 0, remainingTicketKrw: 0,
+    activeTicketPriceKrw: 0, activeAddonKrw: 0, activeBookingFeeKrw: 0, expectedSettlementKrw: 0,
     pendingExcludedKrw: 0, expiredTicketKrw: 0, retainedCancellationFeeKrw: 0, retainedServiceFeeKrw: 0, periodApprovedKrw: 0, periodRefundKrw: 0 };
 }
 
@@ -256,7 +257,11 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
   let priorRefundKrw: number | null = 0;
   for (const item of tickets) {
     const ticketTotal = item.priceKrw + (item.addonKrw ?? 0) + item.serviceFeeKrw;
-    if (item.state === 'active') amounts.remainingTicketKrw = addKnown(amounts.remainingTicketKrw, ticketTotal);
+    if (item.state === 'active') {
+      amounts.activeTicketPriceKrw = addKnown(amounts.activeTicketPriceKrw, item.priceKrw);
+      amounts.activeAddonKrw = addKnown(amounts.activeAddonKrw, item.addonKrw ?? 0);
+      amounts.activeBookingFeeKrw = addKnown(amounts.activeBookingFeeKrw, item.serviceFeeKrw);
+    }
     if (item.state === 'expired') amounts.expiredTicketKrw = addKnown(amounts.expiredTicketKrw, ticketTotal);
     if (item.state === 'cancellation_pending') {
       amounts.pendingRefundKrw = addKnown(amounts.pendingRefundKrw, item.refundKrw);
@@ -315,7 +320,10 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     const providerAmount = addonRefund?.providerRefund.amountMinor;
     const refundedMinor = typeof providerAmount === 'number' && addonRefund?.providerRefund.currency === chargeCurrency ? providerAmount
       : completed && payment.status === 'CANCELED' ? chargeMinor : null;
-    amounts.remainingTicketKrw = completed || addonRefund ? 0 : confirmedPaymentKrw;
+    // A later add-on purchase is a separate charge with no ticket face value or booking fee.
+    amounts.activeTicketPriceKrw = 0;
+    amounts.activeBookingFeeKrw = 0;
+    amounts.activeAddonKrw = completed || addonRefund ? 0 : confirmedPaymentKrw;
     amounts.pendingRefundKrw = !completed && addonRefund ? refunded : 0;
     amounts.pendingExcludedKrw = !completed && addonRefund ? subtractKnown(confirmedPaymentKrw, refunded) : 0;
     amounts.confirmedRefundKrw = completed ? refunded : 0;
@@ -329,17 +337,20 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     pendingCancelMinor = !completed && addonRefund ? refundedMinor : 0;
   } else if (!tickets.length || tickets.some((item) => item.state === 'unknown')) {
     confirmedCancelMinor = null; pendingCancelMinor = null;
-    amounts.confirmedRefundKrw = null; amounts.pendingRefundKrw = null; amounts.remainingTicketKrw = null;
+    amounts.confirmedRefundKrw = null; amounts.pendingRefundKrw = null;
+    amounts.activeTicketPriceKrw = null; amounts.activeAddonKrw = null; amounts.activeBookingFeeKrw = null;
     amounts.expiredTicketKrw = null; amounts.pendingExcludedKrw = null;
     amounts.retainedCancellationFeeKrw = null; amounts.retainedServiceFeeKrw = null; amounts.periodRefundKrw = null;
     priorRefundKrw = null; priorCancelMinor = null; periodCancelMinor = null;
   }
+  amounts.remainingTicketKrw = addKnown(addKnown(amounts.activeTicketPriceKrw, amounts.activeAddonKrw), amounts.activeBookingFeeKrw);
+  const closingKrw = subtractKnown(confirmedPaymentKrw, amounts.confirmedRefundKrw);
+  amounts.expectedSettlementKrw = subtractKnown(closingKrw, amounts.pendingRefundKrw);
   if ((!holderPayment && !tickets.length) || !chargeCurrency || chargeMinor === null || confirmedCancelMinor === null || pendingCancelMinor === null
     || Object.values(amounts).includes(null))
     warnings.push('일부 거래의 티켓 또는 PG 금액 증거가 없습니다. 원거래·취소 자료를 별도로 대조하세요.');
   const activity = query.dateBasis === 'activity';
   const paidInPeriod = within(payment.paidAt!.toISOString(), query);
-  const closingKrw = subtractKnown(confirmedPaymentKrw, amounts.confirmedRefundKrw);
   const balanceMinor = subtractKnown(chargeMinor, confirmedCancelMinor);
   const orderKrw = salesFigures(activity ? amounts.periodApprovedKrw : confirmedPaymentKrw,
     activity ? amounts.periodRefundKrw : amounts.confirmedRefundKrw,
@@ -358,7 +369,7 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     cancelledAt: payment.cancelledAt && before(payment.cancelledAt.toISOString(), cutoff) ? payment.cancelledAt.toISOString() : null,
     storedPaymentAmount: payment.amount, storedPaymentCurrency: payment.currency,
     provider: payment.provider, method: payment.method, chargeCurrency, chargeMinor, confirmedCancelMinor, pendingCancelMinor,
-    balanceMinor, tickets, warnings };
+    balanceMinor, expectedSettlementMinor: subtractKnown(balanceMinor, pendingCancelMinor), tickets, warnings };
 }
 
 function refundAttemptAt(refund: Refund | null, cutoff: number) {

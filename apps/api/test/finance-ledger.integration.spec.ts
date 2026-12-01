@@ -105,11 +105,15 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
     const september = await read('2026-09-01', '2026-09-30');
     expect(september.body.sales.orderKrw).toEqual({ opening: 0, paid: 104000, refunded: 0, net: 104000, closing: 104000 });
     expect(september.body.summary.pendingRefundKrw).toBe(45000);
+    expect(september.body.summary.expectedSettlementKrw).toBe(59000);
+    expect(september.body.sales.byCurrency[0]).toMatchObject({ currency: 'USD', pendingCancelMinor: 3461, expectedSettlementMinor: 4539 });
     expect(september.body.summary.pendingExcludedKrw).toBe(7000);
     expect(september.body.sales.compositionDifferenceKrw).toBe(0);
     expect(september.body.sales.asOf).toBe('2026-09-30T14:59:59.999Z');
     const october = await read('2026-10-01', '2026-10-02');
     expect(october.body.sales.orderKrw).toEqual({ opening: 104000, paid: 0, refunded: 45000, net: -45000, closing: 59000 });
+    expect(october.body.summary).toMatchObject({ pendingRefundKrw: 0, expectedSettlementKrw: 59000 });
+    expect(october.body.sales.byCurrency[0]).toMatchObject({ pendingCancelMinor: 0, expectedSettlementMinor: 4539 });
     expect(october.body.sales.byCurrency[0]).toMatchObject({ currency: 'USD', orderKrw: october.body.sales.orderKrw,
       chargedMinor: { opening: 8000, paid: 0, refunded: 3461, net: -3461, closing: 4539 } });
     expect(october.body.sales.compositionDifferenceKrw).toBe(0);
@@ -122,6 +126,8 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
     const exported = Object.fromEntries(header!.map((name: string, index: number) => [name, payment![index]]));
     expect(scope![0]).toBe('조회 조건');
     expect(exported).toMatchObject({ '환불 완료(원)': '45000', '기간 중 증감(원)': '-45000', '기간 종료 금액(원)': '59000',
+      '유지 중인 예매 금액(원)': '52000', '유지 중인 예매 중 티켓값(원)': '50000', '유지 중인 예매 중 애드온값(원)': '0', '유지 중인 예매 중 예매 수수료(원)': '2000',
+      '정산 예상 금액(원·토스 수수료 차감 전)': '59000', '정산 예상 금액(결제 통화·토스 수수료 차감 전)': '45.39',
       '결제 통화': 'USD', '환불 완료(결제 통화)': '34.61', '기간 중 증감(결제 통화)': '-34.61' });
     await db.update(schema.payments).set({ amount: 103999 }).where(eq(schema.payments.id, fixture.paymentId));
     await request(app.getHttpServer()).post('/admin/settlement/ledger/export').send({ query: october.body.query,
@@ -134,7 +140,9 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
     // Only the September 3 command survives. It cannot distinguish an active September 2 seat from a since-restored request.
     const { body } = await request(app.getHttpServer()).get('/admin/settlement/ledger').query(query).expect(200);
     expect(body.rows[0].tickets.map((ticket: { state: string }) => ticket.state)).toContain('unknown');
-    expect(body.summary).toMatchObject({ pendingRefundKrw: null, remainingTicketKrw: null, unknownPaymentCount: 1 });
+    expect(body.summary).toMatchObject({ pendingRefundKrw: null, remainingTicketKrw: null,
+      activeTicketPriceKrw: null, activeAddonKrw: null, activeBookingFeeKrw: null, expectedSettlementKrw: null, unknownPaymentCount: 1 });
+    expect(body.sales.byCurrency[0].expectedSettlementMinor).toBeNull();
     expect(body.sales.orderKrw).toMatchObject({ paid: 104000, refunded: null, net: null, closing: null });
     const file = await request(app.getHttpServer()).post('/admin/settlement/ledger/export').send({
       query, dataset: 'payments', reason: '이력 미확인 검산', expectedVersion: body.exportVersions.sales }).expect(201);
@@ -296,7 +304,8 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
         : { ...original, providerRefund: { currency: 'USD', amountMinor: 3462 } } });
     const response = await request(app.getHttpServer()).get('/admin/settlement/ledger').query({ eventId: fixture.eventId,
       dateFrom: '2026-09-01', dateTo: '2026-09-01', dateBasis: 'paid_at', asOf: '2026-09-05T00:30:00Z' });
-    expect(response.body.summary).toMatchObject({ confirmedRefundKrw: 45000, pendingRefundKrw: 45000, remainingTicketKrw: 0 });
+    expect(response.body.summary).toMatchObject({ confirmedRefundKrw: 45000, pendingRefundKrw: 45000, remainingTicketKrw: 0, expectedSettlementKrw: 14000 });
+    expect(response.body.sales.byCurrency[0].expectedSettlementMinor).toBe(1077);
     expect(response.body.currencies[0]).toMatchObject({ confirmedCancelMinor: 3461, pendingCancelMinor: 3462 });
   });
 

@@ -196,9 +196,10 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
     const ledger = await new FinanceLedgerService(db, {} as never, {} as never).getLedger({ eventId: f.performanceId,
       showtimeId: f.showtimeId, dateFrom: ledgerDate, dateTo: ledgerDate, dateBasis: 'paid_at', asOf: new Date().toISOString(),
       includeProvider: 'false', providerDateBasis: 'paidOutDate' });
-    expect(ledger.summary.remainingTicketKrw).toBe(532000);
+    expect(ledger.summary).toMatchObject({ remainingTicketKrw: 532000, activeTicketPriceKrw: 380000, activeAddonKrw: 150000, activeBookingFeeKrw: 2000 });
     expect(ledger.rows.find(row => row.addonTicketItemId === ticket.id)).toMatchObject({
-      remainingTicketKrw: 150000, originalOrderKrw: 150000, retainedServiceFeeKrw: 0, tickets: [],
+      remainingTicketKrw: 150000, activeTicketPriceKrw: 0, activeAddonKrw: 150000, activeBookingFeeKrw: 0,
+      originalOrderKrw: 150000, retainedServiceFeeKrw: 0, tickets: [],
     });
     expect(await db.select().from(schema.tickets).where(eq(schema.tickets.reservationId, prepared.reservationId))).toHaveLength(0);
     expect((await f.service.snapshot(f.showtimeId, actor)).addons[0]).toMatchObject({ available: 0, sold: 1 });
@@ -575,7 +576,7 @@ describe('Paid addon inventory — real PostgreSQL contention and payment bounda
     const ledger = await new FinanceLedgerService(db, {} as never, audit as never).getLedger({ eventId: f.performanceId,
       showtimeId: f.showtimeId, dateFrom: today, dateTo: today, dateBasis: 'paid_at', asOf: new Date().toISOString(),
       includeProvider: 'false', providerDateBasis: 'paidOutDate' });
-    expect(ledger.summary.remainingTicketKrw).toBe(532000);
+    expect(ledger.summary).toMatchObject({ remainingTicketKrw: 532000, activeTicketPriceKrw: 380000, activeAddonKrw: 150000, activeBookingFeeKrw: 2000 });
     expect(ledger.rows[0]?.tickets[0]).toMatchObject({ priceKrw: 380000, addonKrw: 150000, serviceFeeKrw: 2000 });
   });
 
