@@ -169,6 +169,15 @@ describe('PerformanceDetailPage sale status display', () => {
     },
   );
 
+  it('shows the configured payment categories and explains automatic opening before the sale', () => {
+    const event = performance({ bookingStartsAt: OPEN });
+    event.bookingPolicy!.allowedPaymentMethods = ['VIRTUAL_ACCOUNT', 'FOREIGN_EASY_PAY'];
+    detailMock.performance = event;
+    renderDetail();
+    expect(screen.getByText('가상계좌 · 해외 간편결제')).toBeTruthy();
+    expect(screen.getByText(/새로고침할 필요가 없습니다/)).toBeTruthy();
+  });
+
   it('shows only the period for an upcoming performance without a booking start', () => {
     detailMock.performance = performance({ status: 'upcoming', bookingStartsAt: null });
     renderDetail();
