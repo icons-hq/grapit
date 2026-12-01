@@ -4,7 +4,7 @@ const copy = {
   ko: {
     walletAmountChanged: '알리페이 결제 금액을 확인하지 못했습니다. 표시된 금액을 확인하고 다시 시도해 주세요.',
     virtualAccountRefundNotice: '가상계좌로 결제하면 그랩잇이 토스에서 환불 은행·계좌번호·예금주를 받아 암호화해 보관하고, 예매 취소 시 환불에 사용합니다.',
-    paymentTitle: '결제 금액', ticketAmount: '티켓 금액', seatStep: '좌석 선택', paymentStep: '결제', ticketStep: '티켓', back: '좌석 선택으로',
+    paymentTitle: '결제 금액', paidAddons: '유료 추가 상품', noneSelected: '선택한 상품 없음', ticketAmount: '티켓 금액', seatStep: '좌석 선택', paymentStep: '결제', ticketStep: '티켓', back: '좌석 선택으로',
     booker: '예매자 정보', edit: '수정', name: '이름', phone: '연락처', save: '저장', cancel: '취소', emailVerified: '이메일 인증 완료',
     nameRequired: '이름을 입력해 주세요', phoneInvalid: '국가번호를 포함한 올바른 연락처를 입력해 주세요',
     terms: '약관 동의', allTerms: '전체 동의', bookingTerms: '이용약관 및 예매·취소 규정 동의 (필수)', privacy: '개인정보 처리 안내 확인 (필수)', view: '보기', close: '확인',
@@ -32,7 +32,7 @@ const copy = {
   en: {
     walletAmountChanged: 'We could not verify the amount in Alipay. Please check the displayed amount and try again.',
     virtualAccountRefundNotice: 'For virtual account payments, Grabit receives your refund bank, account number and account holder name from Toss, stores them encrypted and uses them to refund cancelled bookings.',
-    paymentTitle: 'Payment summary', ticketAmount: 'Tickets', seatStep: 'Choose seats', paymentStep: 'Payment', ticketStep: 'Tickets', back: 'Back to seats',
+    paymentTitle: 'Payment summary', paidAddons: 'Paid add-ons', noneSelected: 'None selected', ticketAmount: 'Tickets', seatStep: 'Choose seats', paymentStep: 'Payment', ticketStep: 'Tickets', back: 'Back to seats',
     booker: 'Booking contact', edit: 'Edit', name: 'Name', phone: 'Phone number', save: 'Save', cancel: 'Cancel', emailVerified: 'Email verified',
     nameRequired: 'Enter your name', phoneInvalid: 'Enter a valid phone number including the country code',
     terms: 'Terms and privacy', allTerms: 'Agree to all required terms', bookingTerms: 'Terms of service and cancellation policy (required)', privacy: 'Privacy notice (required)', view: 'Read', close: 'Close',
@@ -60,7 +60,7 @@ const copy = {
   th: {
     walletAmountChanged: 'ยังยืนยันยอดชำระใน Alipay ไม่ได้ กรุณาตรวจสอบยอดที่แสดงแล้วลองอีกครั้ง',
     virtualAccountRefundNotice: 'เมื่อเลือกบัญชีเสมือน Grabit จะรับชื่อธนาคาร เลขบัญชี และชื่อเจ้าของบัญชีจาก Toss และจัดเก็บแบบเข้ารหัสเพื่อคืนเงินเมื่อยกเลิกการจอง',
-    paymentTitle: 'สรุปยอดชำระ', ticketAmount: 'ค่าบัตร', seatStep: 'เลือกที่นั่ง', paymentStep: 'ชำระเงิน', ticketStep: 'บัตร', back: 'กลับไปเลือกที่นั่ง',
+    paymentTitle: 'สรุปยอดชำระ', paidAddons: 'รายการเสริมแบบชำระเงิน', noneSelected: 'ไม่ได้เลือก', ticketAmount: 'ค่าบัตร', seatStep: 'เลือกที่นั่ง', paymentStep: 'ชำระเงิน', ticketStep: 'บัตร', back: 'กลับไปเลือกที่นั่ง',
     booker: 'ข้อมูลผู้จอง', edit: 'แก้ไข', name: 'ชื่อ', phone: 'เบอร์โทรศัพท์', save: 'บันทึก', cancel: 'ยกเลิก', emailVerified: 'ยืนยันอีเมลแล้ว',
     nameRequired: 'กรุณากรอกชื่อ', phoneInvalid: 'กรุณากรอกเบอร์โทรศัพท์ที่ถูกต้องพร้อมรหัสประเทศ',
     terms: 'ข้อกำหนดและความเป็นส่วนตัว', allTerms: 'ยอมรับข้อกำหนดที่จำเป็นทั้งหมด', bookingTerms: 'ข้อกำหนดการใช้บริการและนโยบายยกเลิก (จำเป็น)', privacy: 'ประกาศความเป็นส่วนตัว (จำเป็น)', view: 'อ่าน', close: 'ปิด',
@@ -88,7 +88,7 @@ const copy = {
   'zh-CN': {
     walletAmountChanged: '暂时无法核实支付宝结算金额。请核对页面显示的金额后重试。',
     virtualAccountRefundNotice: '选择虚拟账户付款时，Grabit 会从 Toss 获取退款银行、账号和户名，加密保存，用于取消预订时退款。',
-    paymentTitle: '付款明细', ticketAmount: '票价', seatStep: '选择座位', paymentStep: '付款', ticketStep: '门票', back: '返回选座',
+    paymentTitle: '付款明细', paidAddons: '付费加购项目', noneSelected: '未选择', ticketAmount: '票价', seatStep: '选择座位', paymentStep: '付款', ticketStep: '门票', back: '返回选座',
     booker: '预订人信息', edit: '修改', name: '姓名', phone: '联系电话', save: '保存', cancel: '取消', emailVerified: '邮箱已验证',
     nameRequired: '请输入姓名', phoneInvalid: '请输入包含国家区号的有效电话号码',
     terms: '条款与隐私', allTerms: '同意全部必需条款', bookingTerms: '服务条款及退票规则（必需）', privacy: '隐私声明（必需）', view: '查看', close: '关闭',
