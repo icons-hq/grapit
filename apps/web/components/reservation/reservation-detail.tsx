@@ -22,7 +22,7 @@ import { getCheckoutCopy, getCheckoutMethodLabel } from '@/lib/booking/checkout-
 import { getWalletRecoveryCopy } from '@grabit/shared';
 import { PaymentRecoveryPanel } from '@/components/booking/payment-recovery-panel';
 import { ReservationAmountBreakdown } from '@/components/reservation/reservation-amount-breakdown';
-import { formatPaymentMethodLabel } from '@/lib/booking/payment-method-label';
+import { formatPaymentMethodLabel, isCardPaymentMethod } from '@/lib/booking/payment-method-label';
 import { ProviderChargeAmount } from '@/components/booking/provider-charge-amount';
 import { RefundTimeline } from '@/components/reservation/refund-timeline';
 import { SeatHighlightLabel } from '@/components/reservation/seat-highlight-label';
@@ -675,8 +675,7 @@ export function ReservationDetailView({
   const confirmedTicketAmount = ticketRefundCompleted ? providerAmountKrw ?? recordedTicketAmount ?? null : null;
   const ticketMethod = reservation.paymentInfo?.method ?? reservation.paymentMethod ?? savedPaymentMethod?.method;
   const ticketCurrency = reservation.refundProviderAmount?.currency ?? reservation.paymentInfo?.providerChargeQuote?.currency ?? savedPaymentMethod?.currency;
-  const showCardRefundTiming = ticketRefundCompleted && ticketCurrency === 'KRW' &&
-    (ticketMethod === 'CARD' || ticketMethod === '카드') &&
+  const showCardRefundTiming = ticketRefundCompleted && ticketCurrency === 'KRW' && isCardPaymentMethod(ticketMethod) &&
     (confirmedTicketAmount ?? 0) > 0;
   const refundTiming = showCardRefundTiming ? copy.cancel.cardRefundTimingNotice : copy.cancel.refundTimingNotice;
   const allRefundsCompleted = ticketRefundCompleted &&
