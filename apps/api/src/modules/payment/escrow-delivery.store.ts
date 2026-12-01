@@ -14,6 +14,24 @@ const restoredAt = sql`(p.provider_metadata->>'escrowRightsRestoredAt')::timesta
 const confirmationTime = sql`greatest(p.paid_at, ${restoredAt})`;
 const receiptTime = sql`greatest(qr.received_at, addons.issued_at, ${restoredAt})`;
 
+// A rejected bank refund can precede the first delivery sweep. Require the frozen
+// command and an untouched domestic ledger before considering the original issuance.
+const restoredBankRefund = sql`p.method IN ('VIRTUAL_ACCOUNT', '가상계좌') AND f.reservation_id = r.id
+  AND f.status = 'failed' AND f.failed_at IS NOT NULL AND f.completed_at IS NULL
+  AND f.result_code IN ('NOT_ALLOWED_PARTIAL_REFUND', 'NOT_PARTIAL_CANCELABLE')
+  AND nullif(f.provider_metadata->>'rightsRestoredAt','') IS NOT NULL
+  AND f.provider_metadata#>>'{cancelRequest,paymentKey}' = p.payment_key
+  AND nullif(f.provider_metadata#>>'{cancelRequest,options,idempotencyKey}','') IS NOT NULL
+  AND nullif(f.provider_metadata#>>'{cancelRequest,options,sealedRefundAccount}','') IS NOT NULL
+  AND f.provider_metadata#>>'{providerRefund,currency}' = 'KRW'
+  AND f.provider_metadata#>'{providerRefund,originalAmountMinor}' = to_jsonb(p.amount)
+  AND f.provider_metadata#>'{providerRefund,balanceBeforeMinor}' = to_jsonb(p.amount)
+  AND f.provider_metadata#>'{providerRefund,amountMinor}' = f.provider_metadata#>'{cancelRequest,options,cancelAmount}'
+  AND f.provider_metadata#>'{providerRefund,amountMinor}' = f.provider_metadata#>'{cancellationQuote,refundableAmount}'
+  AND jsonb_typeof(f.provider_metadata#>'{providerRefund,amountMinor}') = 'number'
+  AND f.provider_metadata#>'{providerRefund,amountMinor}' > '0'::jsonb
+  AND f.provider_metadata#>'{providerRefund,amountMinor}' < to_jsonb(p.amount)`;
+
 export type EscrowDeliveryResult = {
   outcome: 'ready' | 'registered' | 'already_registered' | 'ineligible' | 'closed' | 'waiting' | 'review' | 'retry' | 'busy';
   reason?: string;
@@ -43,7 +61,9 @@ export class EscrowDeliveryStore {
       WHERE ${domesticPayment} AND r.status = 'CONFIRMED' AND p.status = 'DONE' AND p.paid_at IS NOT NULL
         AND (p.provider_metadata->>'useEscrow') IS DISTINCT FROM 'false'
         AND (d.payment_id IS NULL OR d.confirmed_at < date_trunc('milliseconds', ${confirmationTime}) OR d.next_attempt_at <= now()
-          OR (d.outcome = 'review' AND d.reason = 'ONSITE_ADDON'))
+          OR (d.outcome = 'review' AND d.reason = 'ONSITE_ADDON')
+          OR (d.outcome = 'review' AND d.reason = 'REFUND_HISTORY' AND EXISTS
+            (SELECT 1 FROM refunds f WHERE f.payment_id = p.id AND ${restoredBankRefund})))
       ORDER BY (p.method IN ('VIRTUAL_ACCOUNT','가상계좌')) DESC, coalesce(d.next_attempt_at, p.paid_at), p.id
       LIMIT ${limit}`);
     return rows.map(row => row.id);
@@ -68,7 +88,9 @@ export class EscrowDeliveryStore {
           WHEN r.status <> 'CONFIRMED' OR p.status <> 'DONE' OR p.paid_at IS NULL THEN 'PAYMENT_NOT_COMPLETE'
           WHEN p.toss_order_id IS DISTINCT FROM r.toss_order_id OR p.amount <> r.total_amount THEN 'LOCAL_PAYMENT_MISMATCH'
           WHEN p.provider_metadata->>'useEscrow' = 'false' THEN 'NOT_ESCROW'
-          WHEN EXISTS (SELECT 1 FROM refunds f WHERE f.payment_id = p.id) THEN 'REFUND_HISTORY'
+          WHEN f.id IS NOT NULL AND (${restoredBankRefund}) IS NOT TRUE THEN 'REFUND_HISTORY'
+          WHEN f.id IS NOT NULL AND (${receiptTime} IS NULL OR ${receiptTime} > least(f.created_at, f.requested_at))
+            THEN 'DELIVERY_NOT_PROVED_BEFORE_REFUND'
           WHEN u.account_status <> 'active' OR length(btrim(u.name)) NOT BETWEEN 1 AND 50 THEN 'RECEIVER_UNVERIFIED'
           WHEN r.addon_amount <> addons.amount OR (r.addon_ticket_item_id IS NOT NULL
             AND (addons.units = 0 OR r.total_amount <> r.addon_amount OR qr.seats <> 0)) THEN 'ADDON_ORDER_MISMATCH'
@@ -78,6 +100,7 @@ export class EscrowDeliveryStore {
           ELSE NULL
         END AS hold
       FROM payments p JOIN reservations r ON r.id = p.reservation_id JOIN users u ON u.id = r.user_id
+      LEFT JOIN refunds f ON f.payment_id = p.id
       CROSS JOIN LATERAL (
         SELECT count(*) AS seats, count(credential.issued_at) AS issued, max(credential.issued_at) AS received_at
         FROM reservation_seats rs
@@ -113,7 +136,7 @@ export class EscrowDeliveryStore {
       receivedAt: row.receivedAt ? new Date(row.receivedAt) : null };
   }
 
-  async claim(paymentId: string, confirmedAt: Date, justIssued: boolean, operatorRetry: boolean) {
+  async claim(paymentId: string, confirmedAt: Date, justIssued: boolean, operatorRetry: boolean, reconsiderRefundHistory = false) {
     const claimToken = randomUUID();
     const values = { confirmedAt, outcome: 'checking', reason: null, deliveryId: null, claimToken,
       nextAttemptAt: sql`now() + interval '2 minutes'`, updatedAt: sql`now()` };
@@ -125,6 +148,7 @@ export class EscrowDeliveryStore {
       setWhere: sql`excluded.confirmed_at >= ${table.confirmedAt} AND (${table.nextAttemptAt} <= now() OR ${table.confirmedAt} < excluded.confirmed_at
         OR (${justIssued} AND ${table.outcome} = 'waiting' AND ${table.reason} IN ('QR_NOT_ISSUED', 'ADDON_NOT_ISSUED'))
         OR (${table.outcome} = 'review' AND ${table.reason} = 'ONSITE_ADDON')
+        OR (${reconsiderRefundHistory} AND ${table.outcome} = 'review' AND ${table.reason} = 'REFUND_HISTORY')
         OR (${operatorRetry} AND ${table.outcome} IN ('review', 'retry', 'waiting')))`,
     }).returning({ attempts: table.attempts });
     return claim && { claimToken, attempts: claim.attempts };

@@ -280,6 +280,39 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
     });
 
+    it('resumes delivery of previously issued tickets after a proved virtual-account partial refund rejection', async () => {
+      const { f, id, payment, paidAt, toss, service } = await escrowFixture();
+      await createService().ensureIssuedTicketsForReservation(issueInput(f));
+      const amount = payment.totalAmount - 2000;
+      const [refund] = await db.insert(schema.refunds).values({ reservationId: f.order.id, paymentId: id,
+        provider: 'CARD', status: 'requested' }).returning();
+      expect(await service.process(id)).toMatchObject({ reason: 'REFUND_HISTORY' });
+
+      const where = eq(schema.refunds.id, refund!.id);
+      const metadata = { rightsRestoredAt: new Date().toISOString(),
+        providerRefund: { originalAmountMinor: payment.totalAmount, balanceBeforeMinor: payment.totalAmount, amountMinor: amount, currency: 'KRW' },
+        cancellationQuote: { refundableAmount: amount },
+        cancelRequest: { paymentKey: payment.paymentKey, reason: 'cancel', options: { idempotencyKey: 'first-request',
+          sealedRefundAccount: 'sealed-test-value', cancelAmount: amount } } };
+      await db.update(schema.refunds).set({ status: 'failed', failedAt: new Date(), resultCode: 'NOT_ALLOWED_PARTIAL_REFUND',
+        providerMetadata: { ...metadata, cancelRequest: null } }).where(where);
+      expect(await service.duePayments(100)).not.toContain(id);
+      await db.update(schema.refunds).set({ providerMetadata: metadata }).where(where);
+      expect(await service.duePayments(100)).toContain(id);
+
+      // A fresh QR issued after the buyer first requested cancellation cannot justify a delivery.
+      await db.update(schema.refunds).set({ createdAt: paidAt }).where(where);
+      expect((await service.preview(id)).outcome).toBe('review');
+      await db.update(schema.refunds).set({ createdAt: refund!.createdAt }).where(where);
+      toss.queryPayment.mockResolvedValueOnce(Object.assign({}, payment, { cancels: [{ cancelStatus: 'IN_PROGRESS' }] }));
+      expect((await service.process(id)).outcome).toBe('retry');
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+      await db.update(schema.tossEscrowDeliveries).set({ nextAttemptAt: new Date(0) }).where(eq(schema.tossEscrowDeliveries.paymentId, id));
+      expect(await service.process(id)).toMatchObject({ outcome: 'registered' });
+      expect(await service.duePayments(100)).not.toContain(id);
+      expect(toss.registerDirectDelivery).toHaveBeenCalledTimes(1);
+    });
+
     it('defers the POST while an uncommitted cancellation owns the reservation', async () => {
       const { f, id, escrow, toss, service } = await escrowFixture();
       await createService().ensureIssuedTicketsForReservation(issueInput(f));

@@ -81,7 +81,7 @@ function getStepVisualState(
   const stepIndex = STEP_ORDER.indexOf(state);
 
   if (stepIndex < currentIndex) return 'complete';
-  if (stepIndex === currentIndex) return 'current';
+  if (stepIndex === currentIndex) return state === 'COMPLETED' ? 'complete' : 'current';
   return 'pending';
 }
 
@@ -215,14 +215,7 @@ export function RefundTimeline({
                       <span className="text-xs text-gray-500">{timestamp}</span>
                     )}
                   </div>
-                  <p
-                    className={cn(
-                      'text-sm',
-                      visualState === 'pending' ? 'text-gray-400' : 'text-gray-600',
-                    )}
-                  >
-                    {step.description}
-                  </p>
+                  {visualState !== 'pending' && <p className="text-sm text-gray-600">{step.description}</p>}
                 </div>
               </div>
             );

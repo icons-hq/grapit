@@ -426,6 +426,25 @@ for (const purchase of ['seat', 'addon'] as const) {
     });
     const calls = { prepare: 0, branch: 0 };
     await mockResumedOrder(page, order, calls);
+    const deadline = new Date(now + 7 * 60_000).toISOString();
+    if (purchase === 'addon') {
+      const seat = order.seats[0]!;
+      await page.route('**/api/v1/reservations/parent-reservation**', route => fulfillJson(route, 200, {
+        ...order, id: 'parent-reservation', tossOrderId: 'parent-order', status: 'CONFIRMED',
+        walletState: null, walletReview: null, addonTicketItemId: null, addonParentReservationId: null,
+        reservationNumber: 'E2E-PARENT', createdAt: new Date(now).toISOString(), paidAt: new Date(now).toISOString(),
+        cancelDeadline: order.showDateTime,
+        ticketEmailDelivery: { email: 'ticket@example.test', isEmailVerified: true, isPlaceholderEmail: false, canSend: true, status: 'ready' },
+        checkoutPaymentMethod: CARD, ticketItems: [{ ...seat, id: 'parent-ticket', discountAmount: 0, serviceFee: 0,
+          status: 'ACTIVE', admissionState: 'NOT_ENTERED', qrCredential: null }],
+        ticketAddonAccess: [{ ticketItemId: 'parent-ticket', hasOrders: false }],
+      }));
+      await page.route('**/api/v1/ticket-items/parent-ticket/addons', route => fulfillJson(route, 200, {
+        seatKey: seat.seatKey, orders: [], offers: [{ id: 'photo', price: 150000,
+          displayCopy: { 'zh-CN': { name: 'PHOTO 2:1' } }, remainingUnits: [1], available: 1,
+          retryHeldUnits: 1, retryUntil: deadline }],
+      }));
+    }
     let closeCalls = 0, unlocks = 0;
     await page.route('**/api/v1/payments/wallet/close-missing', async route => {
       closeCalls++;
@@ -434,7 +453,7 @@ for (const purchase of ['seat', 'addon'] as const) {
     });
     await page.route('**/api/v1/**/unlock**', route => { unlocks++; return fulfillJson(route, 409, {}); });
     await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
-    const close = page.getByRole('button', { name: '取消此订单并重新预订' });
+    const close = page.getByRole('button', { name: purchase === 'addon' ? '关闭此订单并重新支付加购项目' : '取消此订单并重新预订' });
     await expect(close).toBeVisible();
     await expect(page.getByText(/钱包可能会暂时显示两笔扣款/)).toBeVisible();
     await page.screenshot({ path: test.info().outputPath(`wallet-self-service-${purchase}.png`) });
@@ -442,10 +461,17 @@ for (const purchase of ['seat', 'addon'] as const) {
     await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
     await expect(close).toBeEnabled();
     await close.click();
-    const expected = purchase === 'addon' ? '/zh-CN/mypage/reservations/parent-reservation'
+    const expected = purchase === 'addon' ? '/zh-CN/mypage/reservations/parent-reservation?addonTicket=parent-ticket'
       : `/zh-CN/booking/${PERFORMANCE_ID}?showtimeId=${SHOWTIME_ID}`;
     await expect(page).toHaveURL(url => url.pathname + url.search === expected);
     expect(closeCalls).toBe(2); expect(unlocks).toBe(0); expect(calls).toEqual({ prepare: 0, branch: 0 });
+    if (purchase === 'addon') {
+      await expect(page.getByText(/已为此门票保留 1 份/)).toBeVisible();
+      await expect(page.getByRole('combobox', { name: /PHOTO 2:1/ })).toHaveValue('1');
+      await page.screenshot({ path: test.info().outputPath('wallet-addon-held-for-retry.png') });
+      await page.getByRole('button', { name: /去支付/ }).click();
+      await expect(page).toHaveURL(url => url.pathname.endsWith('/confirm') && url.searchParams.get('ticketId') === 'parent-ticket');
+    }
   });
 }
 

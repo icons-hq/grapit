@@ -1,9 +1,15 @@
-import { sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import type { WalletRecoveryState } from '@grabit/shared';
 import { payments, reservations } from '../../database/schema/index.js';
 import { ASYNC_APPROVAL_FOREIGN_EASY_PAY_PROVIDERS } from './payment-handoff-policy.js';
+import { BUYER_RETRYING_WALLET_ADDONS } from '../../database/wallet-addon-retry.js';
 
 export const BUYER_CLOSED_MISSING_WALLET = '구매자가 결제 정보 미확인 주문을 종료하고 재예매를 선택함';
+const buyerClosureReasons = [BUYER_CLOSED_MISSING_WALLET, BUYER_RETRYING_WALLET_ADDONS];
+export const buyerClosedWalletReason = inArray(reservations.cancelReason, buyerClosureReasons);
+export function isBuyerClosedWalletReason(reason: string | null | undefined) {
+  return typeof reason === 'string' && buyerClosureReasons.includes(reason);
+}
 
 export const asyncWalletCheckout = sql`(
   ${reservations.checkoutStartedAt} is not null
@@ -46,6 +52,6 @@ export const walletRecoveryState = sql<WalletRecoveryState | null>`case
   when ${reservations.status} = 'FAILED' and ${payments.status} = 'EXPIRED' then 'expired'
   when ${reservations.status} = 'FAILED' and ${payments.status} in ('CANCELED','ABORTED') then 'ended'
   when ${reservations.status} = 'PENDING_PAYMENT' and ${payments.status} = 'DONE' then 'finalizing'
-  when ${reservations.status} = 'CANCELLED' and ${reservations.cancelReason} = ${BUYER_CLOSED_MISSING_WALLET} then 'buyer_closed'
+  when ${reservations.status} = 'CANCELLED' and ${buyerClosedWalletReason} then 'buyer_closed'
   when ${reservations.status} = 'PENDING_PAYMENT' then 'checking'
   else null end`;

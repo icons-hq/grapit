@@ -13,6 +13,7 @@ import { recordServerTimeSample, resetServerClockForTests } from '@/lib/server-c
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     back: vi.fn(), push,
   }),
@@ -975,14 +976,16 @@ describe('ReservationDetailView QR ticket card', () => {
       refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z',
         completedAt: '2026-12-01T03:50:05Z', customerServiceCtaVisible: false },
       addonRefundReceipts: [{ reservationNumber: 'TEST-ADDON', status, refundableAmount: 80000,
-        products: [], providerRefund: null }],
+        products: [], providerRefund: null, paymentMethod: '가상계좌', paymentCurrency: 'KRW' }],
     });
     render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
 
     expect(screen.getByText(totalLabel)).toBeVisible();
     expect(screen.getByText(/380,000원 · 결제사 취소 완료/)).toBeVisible();
     expect(screen.getByText(`TEST-ADDON · ${addonStatus} · 80,000원`)).toBeVisible();
-    expect(screen.getByText(/체크카드 연결 계좌.*3~4영업일/)).toBeVisible();
+    expect(screen.getByText(/체크카드는 연결 계좌.*2~5영업일/)).toBeVisible();
+    if (status === 'completed') expect(screen.getByText(/등록한 환불계좌.*토스페이먼츠/)).toBeVisible();
+    else expect(screen.queryByText(/등록한 환불계좌.*토스페이먼츠/)).not.toBeInTheDocument();
     expect(screen.queryByText('전체 환불 완료')).not.toBeInTheDocument();
   });
 
@@ -999,7 +1002,55 @@ describe('ReservationDetailView QR ticket card', () => {
       refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z', customerServiceCtaVisible: false },
     });
     render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
-    expect(screen.queryByText(/체크카드 연결 계좌.*3~4영업일/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/체크카드는 연결 계좌.*2~5영업일/)).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('bases the KRW receipt on all cancelled seats and keeps provider currencies separate (add-on: %s)', hasAddon => {
+    const original = createReservation();
+    const reservation = createReservation({
+      status: 'CANCELLED', ticketRefundAmount: 32000,
+      ticketItems: original.ticketItems.map(item => ({ ...item, status: 'CANCELLED', qrCredential: null, cancellation: {
+        cancelledAt: '2026-12-01T03:50:04Z', cancelReason: 'cancelled', cancellationFee: 0, serviceFeeRefund: 2000,
+        refundableAmount: 32000, refundStatus: 'COMPLETED', reopenState: 'AVAILABLE', reopenAt: null,
+      } })),
+      refundProviderAmount: { currency: 'USD', amountMinor: 6400, amountDecimal: '64.00' },
+      refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z', customerServiceCtaVisible: false },
+      addonRefundReceipts: hasAddon ? [{ reservationNumber: 'TEST-ADDON', status: 'completed', products: [],
+        refundableAmount: 80000, paymentMethod: 'CARD', paymentCurrency: 'KRW',
+        providerRefund: { currency: 'KRW', amountMinor: 80000, amountDecimal: '80000' } }] : [],
+    });
+    render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+    const total = screen.getByText('총 취소 금액').parentElement!;
+    expect(total).toHaveTextContent(hasAddon ? '144,000원' : '64,000원');
+    if (hasAddon) {
+      expect(screen.getByText(/64,000원 · USD 64.00 · 결제사 취소 완료/)).toBeVisible();
+      expect(screen.getByText(/TEST-ADDON · 결제사 취소 완료 · 80,000원/)).toBeVisible();
+    } else {
+      expect(screen.getByText('USD 64.00')).toBeVisible();
+    }
+  });
+
+  it('shows bank transfer timing for a completed ticket even on older localized records', () => {
+    const reservation = createReservation({
+      status: 'CANCELLED', ticketRefundAmount: 380000, paymentInfo: { ...createReservation().paymentInfo!, method: '계좌이체', status: 'CANCELED' },
+      refundProviderAmount: { currency: 'KRW', amountMinor: 380000, amountDecimal: '380000' }, refundTimeline: null,
+    });
+    render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+    expect(screen.getByText(/퀵계좌이체는 취소 직후, 뱅크페이는 보통 2~3영업일/)).toBeVisible();
+  });
+
+  it('requires cancellation evidence before showing provider completion or the original charge as a refund', () => {
+    const reservation = createReservation({
+      status: 'CANCELLED', ticketRefundAmount: null, refundTimeline: null,
+      paymentInfo: { ...createReservation().paymentInfo!, status: 'DONE' },
+    });
+    const view = render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+    expect(screen.queryByText('취소 완료')).not.toBeInTheDocument();
+    view.unmount();
+    render(<ReservationDetailView reservation={{ ...reservation, refundTimeline: {
+      currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z', customerServiceCtaVisible: false,
+    } }} onCancel={vi.fn()} isCancelling={false} />);
+    expect(screen.getByText('환불 금액 확인 중')).toBeVisible();
   });
 
   it('keeps the QR visible and shows entry completion after check-in', () => {

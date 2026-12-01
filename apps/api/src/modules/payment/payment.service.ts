@@ -1,4 +1,5 @@
 import { boundedByRunDeadline, getRunDeadline } from '../../common/run-deadline.js';
+import { BUYER_RETRYING_WALLET_ADDONS, retainWalletAddonStock } from '../../database/wallet-addon-retry.js';
 import { issueTicketAddons, requirePurchasableTicket } from '../../database/ticket-holder-addons.js';
 import { DEPOSIT_REVERSED, DEPOSIT_VERIFICATION_MS, getDepositVerification, getVirtualAccountDetails, matchesDepositSecret } from './virtual-account.js';
 import { releaseCompensatedDeposit, restoreDepositedOrder, suspendDepositedOrder } from './virtual-account-inventory.js';
@@ -65,7 +66,7 @@ import type {
 } from '@grabit/shared';
 import { TICKET_SERVICE_FEE_KRW, type WalletSdkErrorCode } from '@grabit/shared';
 import { TossPaymentError, TossPaymentsClient, TOSS_CANCEL_TIMEOUT_MS, TOSS_TRANSACTION_PAGE_SIZE, type TossPaymentResponse } from './toss-payments.client.js';
-import { BUYER_CLOSED_MISSING_WALLET, canCloseMissingWallet } from './wallet-recovery-state.js';
+import { BUYER_CLOSED_MISSING_WALLET, canCloseMissingWallet, isBuyerClosedWalletReason } from './wallet-recovery-state.js';
 import { ProviderChargeQuoteService } from './provider-charge-quote.service.js';
 import {
   PaymentCancellationFinalizerService,
@@ -962,7 +963,7 @@ export class PaymentService {
     }).from(reservations).where(match);
     if (!r) throw new NotFoundException('예매 정보를 찾을 수 없습니다.');
     const ended = { ended: true as const, canKeepSelection: false };
-    if (r.status === 'CANCELLED' && r.reason === BUYER_CLOSED_MISSING_WALLET) return ended;
+    if (r.status === 'CANCELLED' && isBuyerClosedWalletReason(r.reason)) return ended;
     if (!r.eligible) throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
     if (!this.tossClient) throw new ServiceUnavailableException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
 
@@ -978,14 +979,16 @@ export class PaymentService {
     const result = await this.withPaymentOrderLease(input.orderId, assertLease => this.db.transaction(async tx => {
       const [current] = await tx.select({ status: reservations.status, reason: reservations.cancelReason })
         .from(reservations).where(match).for('update');
-      if (current?.status === 'CANCELLED' && current.reason === BUYER_CLOSED_MISSING_WALLET) return;
+      if (current?.status === 'CANCELLED' && isBuyerClosedWalletReason(current.reason)) return;
       await assertLease();
       const [closed] = await tx.update(reservations).set({
-        status: 'CANCELLED', cancelReason: BUYER_CLOSED_MISSING_WALLET, cancelledAt: sql`now()`,
+        status: 'CANCELLED', cancelledAt: sql`now()`,
+        cancelReason: sql`case when ${reservations.addonTicketItemId} is null then ${BUYER_CLOSED_MISSING_WALLET} else ${BUYER_RETRYING_WALLET_ADDONS} end`,
         walletRetryAt: sql`now()`, walletCheckedAt: sql`now()`, walletNextCheckAt: sql`now() + interval '5 minutes'`,
         updatedAt: sql`now()`,
-      }).where(and(match, canCloseMissingWallet)).returning({ thread: reservations.walletSupportThreadId });
+      }).where(and(match, canCloseMissingWallet)).returning({ thread: reservations.walletSupportThreadId, addonTicketId: reservations.addonTicketItemId });
       if (!closed) throw new ConflictException(PAYMENT_HANDOFF_UNKNOWN_MESSAGE);
+      if (closed.addonTicketId) await retainWalletAddonStock(tx, r.id);
       if (closed.thread) await tx.update(supportThreads).set({ status: 'resolved', escalationState: 'resolved',
         resolvedAt: sql`now()`, updatedAt: sql`now()` }).where(and(eq(supportThreads.id, closed.thread),
         isNull(supportThreads.assigneeUserId), eq(supportThreads.messageCount, 1),
@@ -1193,7 +1196,7 @@ export class PaymentService {
       eq(reservations.tossOrderId, input.orderId), eq(reservations.userId, input.userId),
     ));
     if (!reservation) throw new NotFoundException('예매 정보를 찾을 수 없습니다.');
-    const watchingClosed = reservation.status === 'CANCELLED' && reservation.cancelReason === BUYER_CLOSED_MISSING_WALLET;
+    const watchingClosed = reservation.status === 'CANCELLED' && isBuyerClosedWalletReason(reservation.cancelReason);
     if ((!watchingClosed && reservation.status !== 'PENDING_PAYMENT') || !reservation.checkoutStartedAt) {
       return { outcome: 'not_needed' };
     }
@@ -1501,7 +1504,7 @@ export class PaymentService {
       ? verifiedMethod.provider
       : checkoutMethod.provider;
     const paymentStatus = this.normalizeTossPaymentStatus(queriedPayment.status);
-    if (reservation.status === 'CANCELLED' && reservation.cancelReason === BUYER_CLOSED_MISSING_WALLET
+    if (reservation.status === 'CANCELLED' && isBuyerClosedWalletReason(reservation.cancelReason)
       && paymentStatus === 'PARTIAL_CANCELED') {
       throw new ConflictException('일부 취소된 이전 지갑 결제의 잔액을 확인해야 합니다.');
     }

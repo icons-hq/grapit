@@ -86,6 +86,7 @@ export interface TossPaymentResponse {
   transfer?: { settlementStatus?: string | null } | null;
   virtualAccount?: {
     customerName?: string | null; depositorName?: string | null;
+    refundStatus?: string | null;
     settlementStatus?: string | null;
     bankCode?: string; accountNumber?: string; dueDate?: string;
     expired?: boolean; refundReceiveAccount?: { bankCode: string; accountNumber: string; holderName: string } | null;
@@ -111,12 +112,12 @@ export interface TossPaymentRequestOptions {
  * Lookup/cancel snapshots are also used in refund ledgers and diagnostics. */
 function minimizeVirtualAccountSnapshot(payment: TossPaymentResponse): TossPaymentResponse {
   if (!payment?.virtualAccount) return payment;
-  const { bankCode, dueDate, settlementStatus, expired } = payment.virtualAccount;
+  const { bankCode, dueDate, settlementStatus, expired, refundStatus } = payment.virtualAccount;
   return { paymentKey: payment.paymentKey, orderId: payment.orderId, method: payment.method,
     mId: payment.mId, currency: payment.currency, totalAmount: payment.totalAmount, balanceAmount: payment.balanceAmount,
     status: payment.status, lastTransactionKey: payment.lastTransactionKey, approvedAt: payment.approvedAt, isPartialCancelable: payment.isPartialCancelable,
     useEscrow: payment.useEscrow, escrowKey: payment.escrowKey,
-    cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired } };
+    cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired, refundStatus } };
 }
 
 export interface TossSettlementQueryOptions extends TossPaymentRequestOptions {
@@ -534,7 +535,7 @@ export class TossPaymentsClient {
 
   private async escrowRequest<T>(path: string, schema: z.ZodType<T>, body?: {
     data: unknown; idempotencyKey: string;
-  }): Promise<T> {
+  }, queryTimeoutMs = TOSS_QUERY_TIMEOUT_MS): Promise<T> {
     // The order widget key authorizes GET /v1/payments but not additional-service APIs.
     const key = this.escrowSecretKey || this.secretKey;
     if (!/^(test|live)_sk_.+/.test(key) || key.startsWith('test_') !== this.secretKey.startsWith('test_')) {
@@ -544,7 +545,7 @@ export class TossPaymentsClient {
       method: body ? 'POST' : 'GET',
       headers: { Authorization: 'Basic ' + Buffer.from(key + ':').toString('base64'), 'Content-Type': 'application/json',
         ...(body && { 'Idempotency-Key': body.idempotencyKey }) },
-      signal: AbortSignal.timeout(body ? TOSS_ESCROW_SUBMIT_TIMEOUT_MS : TOSS_QUERY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(body ? TOSS_ESCROW_SUBMIT_TIMEOUT_MS : Math.min(TOSS_QUERY_TIMEOUT_MS, queryTimeoutMs)),
       ...(body && { body: JSON.stringify(body.data) }),
     });
     const data = await response.json();
@@ -556,8 +557,8 @@ export class TossPaymentsClient {
     return parsed.data;
   }
 
-  queryEscrow(escrowKey: string) {
-    return this.escrowRequest(`escrows/${encodeURIComponent(escrowKey)}`, tossEscrowSchema);
+  queryEscrow(escrowKey: string, timeoutMs?: number) {
+    return this.escrowRequest(`escrows/${encodeURIComponent(escrowKey)}`, tossEscrowSchema, undefined, timeoutMs);
   }
 
   registerDirectDelivery(targetId: string, receiverName: string, receivedAt: string, idempotencyKey: string) {

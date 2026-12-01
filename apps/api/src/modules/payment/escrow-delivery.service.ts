@@ -64,7 +64,8 @@ export class EscrowDeliveryService {
     if (!order) return { outcome: 'ineligible', reason: 'NOT_DOMESTIC_PAYMENT' };
     const hold = localHold(order);
     if (!order.confirmedAt || hold?.outcome === 'ineligible') return hold ?? { outcome: 'ineligible' };
-    const claim = await this.store.claim(paymentId, order.confirmedAt, !hold && source === 'issued', source === 'operator');
+    const claim = await this.store.claim(paymentId, order.confirmedAt, !hold && source === 'issued', source === 'operator',
+      order.hold !== 'REFUND_HISTORY');
     if (!claim) return this.store.previousResult(paymentId);
 
     const result = hold?.outcome === 'waiting' ? hold : await this.checkProvider(order, claim.claimToken);
@@ -90,6 +91,13 @@ export class EscrowDeliveryService {
       if (payment.status === 'WAITING_FOR_DEPOSIT') return { outcome: 'waiting', reason: 'AWAITING_DEPOSIT' };
       if (payment.status !== 'DONE' || payment.balanceAmount !== order.amount) {
         return { outcome: 'review', reason: 'PROVIDER_PAYMENT_NOT_FULLY_PAID' };
+      }
+      // A pending cancellation may leave the full balance visible until it settles.
+      if (payment.cancels?.some(cancel => cancel.cancelStatus === 'IN_PROGRESS')) {
+        return { outcome: 'retry', reason: 'PROVIDER_CANCEL_IN_PROGRESS', useEscrow };
+      }
+      if (payment.cancels?.some(cancel => cancel.cancelStatus !== 'ABORTED')) {
+        return { outcome: 'review', reason: 'PROVIDER_CANCEL_HISTORY', useEscrow };
       }
       if (payment.useEscrow !== true || typeof payment.escrowKey !== 'string' || !payment.escrowKey.trim()) {
         return { outcome: 'retry', reason: 'ESCROW_NOT_VISIBLE', useEscrow };
