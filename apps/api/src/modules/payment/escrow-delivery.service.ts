@@ -11,7 +11,7 @@ type Order = NonNullable<Awaited<ReturnType<EscrowDeliveryStore['readOrder']>>>;
 
 function localHold(order: Order): EscrowDeliveryResult | undefined {
   if (!order.hold) return;
-  if (order.hold === 'QR_NOT_ISSUED') return { outcome: 'waiting', reason: order.hold };
+  if (order.hold === 'QR_NOT_ISSUED' || order.hold === 'ADDON_NOT_ISSUED') return { outcome: 'waiting', reason: order.hold };
   if (order.hold === 'PAYMENT_NOT_COMPLETE') return { outcome: 'ineligible', reason: order.hold };
   if (order.hold === 'NOT_ESCROW') return { outcome: 'ineligible', reason: order.hold, useEscrow: false };
   return { outcome: 'review', reason: order.hold };
@@ -39,8 +39,8 @@ export class EscrowDeliveryService {
 
   get enabled() { return this.config.get<string>('TOSS_ESCROW_DELIVERY_ENABLED') === 'true'; }
 
-  /** Start immediately after the QR transaction commits. The worker also discovers missed or interrupted attempts. */
-  async onTicketsIssued(paymentId: string): Promise<void> {
+  /** Start after QR or paid add-on issuance commits. The worker also discovers missed or interrupted attempts. */
+  async onDigitalItemsIssued(paymentId: string): Promise<void> {
     if (!this.enabled) return;
     const attempt = this.process(paymentId, 'issued').catch(() => this.logger.error('Escrow delivery deferred to the recovery worker'));
     // Request-based Cloud Run can suspend CPU after the HTTP response. Give the immediate attempt a

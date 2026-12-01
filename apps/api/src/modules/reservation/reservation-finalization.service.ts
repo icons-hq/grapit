@@ -1,4 +1,5 @@
 import { issueTicketAddons, requirePurchasableTicket } from '../../database/ticket-holder-addons.js';
+import { EscrowDeliveryService } from '../payment/escrow-delivery.service.js';
 import { AWAITING_DEPOSIT, getVirtualAccountDetails } from '../payment/virtual-account.js';
 import { finalizeReservationAddons } from '../../database/booking-addon-inventory.js';
 import { getTicketLimitSnapshot, lockTicketLimitScope } from '../../database/ticket-limit.js';
@@ -467,6 +468,7 @@ export class ReservationFinalizationService {
     @Optional() private readonly providerChargeQuoteService?: ProviderChargeQuoteService,
     @Optional() @Inject(PG_BOSS) private readonly pgBoss?: PgBossContract,
     @Optional() @Inject(REDIS_CLIENT) private readonly providerConfirmMarkers?: ProviderConfirmMarkerStore,
+    @Optional() private readonly escrowDelivery?: EscrowDeliveryService,
   ) {}
 
   async confirmAndCreateReservation(
@@ -1292,7 +1294,10 @@ export class ReservationFinalizationService {
 
       clearInterval(seatLockRefreshTimer);
       if (reservation.addonTicketItemId) {
-        await this.bookingGateway.publishAddonStockChanged(reservation.showtimeId).catch(() => undefined);
+        await Promise.all([
+          committedPaymentId && this.escrowDelivery?.onDigitalItemsIssued(committedPaymentId),
+          this.bookingGateway.publishAddonStockChanged(reservation.showtimeId).catch(() => undefined),
+        ]);
         return { reservationId: reservation.id };
       }
       await this.runPostCommitSideEffects({

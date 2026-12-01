@@ -961,6 +961,47 @@ describe('ReservationDetailView QR ticket card', () => {
     expect(screen.queryByText(rawPaymentKey, { exact: true })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['requested', '환불 처리 중', '총 예상 환불액'],
+    ['completed', '결제사 취소 완료', '총 취소 금액'],
+  ] as const)('shows the ticket and the %s add-on separately from bank posting', (status, addonStatus, totalLabel) => {
+    const reservation = createReservation({
+      status: 'CANCELLED',
+      totalAmount: 382000,
+      ticketRefundAmount: 380000,
+      paymentInfo: { ...createReservation().paymentInfo!, method: '카드', paymentMethod: undefined,
+        amount: 382000, status: 'PARTIAL_CANCELED' },
+      refundProviderAmount: { currency: 'KRW', amountMinor: 380000, amountDecimal: '380000' },
+      refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z',
+        completedAt: '2026-12-01T03:50:05Z', customerServiceCtaVisible: false },
+      addonRefundReceipts: [{ reservationNumber: 'TEST-ADDON', status, refundableAmount: 80000,
+        products: [], providerRefund: null }],
+    });
+    render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+
+    expect(screen.getByText(totalLabel)).toBeVisible();
+    expect(screen.getByText(/380,000원 · 결제사 취소 완료/)).toBeVisible();
+    expect(screen.getByText(`TEST-ADDON · ${addonStatus} · 80,000원`)).toBeVisible();
+    expect(screen.getByText(/체크카드 연결 계좌.*3~4영업일/)).toBeVisible();
+    expect(screen.queryByText('전체 환불 완료')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['CARD', 'USD', 25840],
+    ['VIRTUAL_ACCOUNT', 'KRW', 380000],
+    ['CARD', 'KRW', 0],
+  ] as const)('omits domestic card timing for %s %s with a refund of %i', (method, currency, amountMinor) => {
+    const original = createReservation();
+    const reservation = createReservation({
+      status: 'CANCELLED', ticketRefundAmount: amountMinor === 0 ? 0 : 380000,
+      paymentInfo: { ...original.paymentInfo!, method, status: 'PARTIAL_CANCELED' },
+      refundProviderAmount: { currency, amountMinor, amountDecimal: (amountMinor / (currency === 'USD' ? 100 : 1)).toString() },
+      refundTimeline: { currentState: 'COMPLETED', requestedAt: '2026-12-01T03:50:04Z', customerServiceCtaVisible: false },
+    });
+    render(<ReservationDetailView reservation={reservation} onCancel={vi.fn()} isCancelling={false} />);
+    expect(screen.queryByText(/체크카드 연결 계좌.*3~4영업일/)).not.toBeInTheDocument();
+  });
+
   it('keeps the QR visible and shows entry completion after check-in', () => {
     render(
       <ReservationDetailView
