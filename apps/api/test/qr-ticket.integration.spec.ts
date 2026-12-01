@@ -18,6 +18,7 @@ import type { EmailService } from '../src/modules/auth/email/email.service.js';
 import { QrTicketService } from '../src/modules/ticket/qr-ticket.service.js';
 import { EscrowDeliveryService } from '../src/modules/payment/escrow-delivery.service.js';
 import { EscrowDeliveryStore } from '../src/modules/payment/escrow-delivery.store.js';
+import { finalizeReservationAddons } from '../src/database/booking-addon-inventory.js';
 import { restoreDepositedOrder, suspendDepositedOrder } from '../src/modules/payment/virtual-account-inventory.js';
 import { QrReminderDeliveryStore, QR_REMINDER_LEASE_MS } from '../src/modules/ticket/qr-reminder-delivery.js';
 import { FieldCheckInService } from '../src/modules/field-operations/field-check-in.service.js';
@@ -161,6 +162,42 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
       expect(toss.queryPayment).toHaveBeenCalledTimes(1);
     });
 
+    it('reopens the old add-on hold and delivers the bundle once all paid units and QRs have been issued', async () => {
+      const { f, id, payment, paidAt, service, toss, ledger } = await escrowFixture();
+      const store = new EscrowDeliveryStore(db);
+      const label = { name: '하이터치', description: '유료 참여권' };
+      const displayCopy = { ko: label, en: label, th: label, 'zh-CN': label };
+      const price = 80000;
+      const [addon] = await db.insert(schema.bookingAddons).values({ showtimeId: f.show.id, identity: 'hi-touch', displayCopy,
+        price, capacity: 2, maxPerTicket: 2, eligibleTierNames: ['VIP'] }).returning();
+      const holds = await db.insert(schema.bookingAddonHolds).values([1, 2].map(unitIndex => ({ addonId: addon!.id,
+        reservationId: f.order.id, userId: f.buyer.id, seatKey: f.items[0]!.seatKey, unitIndex, price, displayCopy, expiresAt: paidAt }))).returning();
+      payment.totalAmount += 2 * price;
+      payment.balanceAmount = payment.totalAmount;
+      await db.update(schema.reservations).set({ totalAmount: payment.totalAmount, addonAmount: 2 * price }).where(eq(schema.reservations.id, f.order.id));
+      await db.update(schema.payments).set({ amount: payment.totalAmount }).where(eq(schema.payments.id, id));
+      await db.insert(schema.tossEscrowDeliveries).values({ paymentId: id, confirmedAt: paidAt, outcome: 'review', reason: 'ONSITE_ADDON' });
+
+      expect(await store.duePayments(100)).toContain(id);
+      expect(await service.process(id)).toMatchObject({ outcome: 'waiting', reason: 'QR_NOT_ISSUED' });
+      await createService({ escrowDelivery: service }).ensureIssuedTicketsForReservation(issueInput(f));
+      expect(await service.preview(id)).toMatchObject({ outcome: 'waiting', reason: 'ADDON_NOT_ISSUED' });
+      await service.process(id, 'operator');
+      await db.transaction(tx => finalizeReservationAddons(tx, f.order.id));
+      const second = eq(schema.ticketBenefitEntitlements.bookingAddonHoldId, holds[1]!.id);
+      await db.update(schema.ticketBenefitEntitlements).set({ state: 'inactive' }).where(second);
+      expect(await service.preview(id)).toMatchObject({ outcome: 'waiting', reason: 'ADDON_NOT_ISSUED' });
+      expect(toss.registerDirectDelivery).not.toHaveBeenCalled();
+
+      const lastIssue = new Date();
+      await db.update(schema.ticketBenefitEntitlements).set({ state: 'redeemed', createdAt: lastIssue }).where(second);
+      await service.onDigitalItemsIssued(id);
+      expect(await ledger()).toMatchObject([{ outcome: 'registered' }]);
+      expect(toss.registerDirectDelivery).toHaveBeenCalledExactlyOnceWith('product-' + id, f.buyer.name,
+        lastIssue.toISOString().slice(0, 19) + '+00:00', expect.any(String));
+      expect(await store.duePayments(100)).not.toContain(id);
+    });
+
     it('previews the KST cohort without a ledger write, then reconciles a lost successful POST', async () => {
       const { f, id, escrow, toss, service, ledger } = await escrowFixture();
       await db.update(schema.reservations).set({ createdAt: new Date('2026-11-26T15:00:00Z') }).where(eq(schema.reservations.id, f.order.id));
@@ -228,7 +265,7 @@ describe('QR ticket issuance, reminder email and keyring — PostgreSQL', () => 
         expect((await service.preview(id)).outcome).not.toBe('ready');
       }
       await db.update(schema.reservations).set({ addonAmount: 1000 }).where(eq(schema.reservations.id, f.order.id));
-      expect(await service.preview(id)).toMatchObject({ reason: 'ONSITE_ADDON' });
+      expect(await service.preview(id)).toMatchObject({ outcome: 'review', reason: 'ADDON_ORDER_MISMATCH' });
       await db.update(schema.reservations).set({ addonAmount: 0 }).where(eq(schema.reservations.id, f.order.id));
       await db.update(schema.users).set({ name: ' ' }).where(eq(schema.users.id, f.buyer.id));
       expect(await service.preview(id)).toMatchObject({ reason: 'RECEIVER_UNVERIFIED' });
