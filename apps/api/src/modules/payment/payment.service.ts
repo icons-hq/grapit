@@ -26,6 +26,7 @@ import {
 import { and, eq, ne, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { TicketItemCancellationCommand } from '../../database/schema/ticket-items.js';
 import { DRIZZLE, type DrizzleDB } from '../../database/drizzle.provider.js';
+import { EscrowDeliveryService } from './escrow-delivery.service.js';
 import { isActiveSeatUniqueViolation } from '../../database/seat-ownership.js';
 import {
   bookingPolicies,
@@ -389,6 +390,7 @@ export class PaymentService {
     private readonly paymentCancellationFinalizer?: PaymentCancellationFinalizerService,
     @Optional() private readonly bookingService?: BookingService,
     @Optional() private readonly abandonedHandoffService?: AbandonedPaymentHandoffService,
+    @Optional() private readonly escrowDelivery?: EscrowDeliveryService,
   ) {}
 
   async prepareTossPaymentBranch(input: TossPaymentBranchRequest): Promise<TossPaymentBranch> {
@@ -1199,6 +1201,7 @@ export class PaymentService {
     }
     const client = this.tossClient;
     if (!client || !this.bookingService) throw new ServiceUnavailableException('결제 확인 서비스를 사용할 수 없습니다.');
+    let restoredPaymentId: string | undefined;
     const result = await this.withPaymentOrderLease(orderId, async assertLease => {
       const [row] = await read();
       if (!row) throw new NotFoundException('가상계좌가 없습니다.');
@@ -1286,6 +1289,7 @@ export class PaymentService {
         }
         if (payment.asyncStatus === DEPOSIT_REVERSED && row.status === 'PENDING_PAYMENT') {
           await restoreDepositedOrder(this.db, payment.id, payment.reservationId, new Date(state.approvedAt ?? Date.now()));
+          restoredPaymentId = payment.id;
         } else {
           await this.upsertAsyncPaymentProgressLocked(payload, 'DONE', 'deposited', assertLease, true);
         }
@@ -1331,6 +1335,7 @@ export class PaymentService {
       return expired ? 'EXPIRED' : refundedDeposit ? 'CANCELED' : state.status;
     });
     if (!result.acquired) throw new PaymentOrderBusyException('가상계좌 상태를 확인 중입니다.');
+    if (restoredPaymentId) await this.escrowDelivery?.onTicketsIssued(restoredPaymentId);
     return result.value;
   }
 

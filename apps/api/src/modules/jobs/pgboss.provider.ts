@@ -13,6 +13,7 @@ export const PG_BOSS_JOB_NAMES = {
   releaseCancelledSeat: 'release-cancelled-seat',
   refundCancelRetry: 'refund-cancel-retry',
   qrTicketEmailResend: 'qr-ticket-email-resend',
+  escrowDelivery: 'toss-escrow-delivery',
 } as const;
 
 export const PG_BOSS_QUEUE_NAMES = Object.values(PG_BOSS_JOB_NAMES);
@@ -47,6 +48,7 @@ export interface PgBossSendOptions {
   retryDelay?: number;
   retryBackoff?: boolean;
   singletonKey?: string;
+  singletonSeconds?: number;
 }
 
 export interface PgBossStopOptions {

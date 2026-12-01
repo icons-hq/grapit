@@ -256,10 +256,11 @@ describe('Payment confirm core — PostgreSQL', () => {
     expect(toss.confirmPayment).toHaveBeenCalledTimes(lostConfirmReply ? 2 : 1);
     const lease = { acquirePaymentConfirmLock: vi.fn(async () => true), refreshPaymentConfirmLock: async () => true,
       releasePaymentConfirmLock: async () => true };
+    const escrow = { onTicketsIssued: vi.fn().mockResolvedValue(undefined) };
     const qr = new QrTicketService(db, new ConfigService({ QR_TICKET_SECRET: 'isolated-test-signing-secret-at-least-32-characters',
       QR_TICKET_SECRET_VERSION: 'test-v1', FRONTEND_URL: 'https://example.test' }), new JwtService(),
-      { sendTicketEmail: vi.fn() } as never, { isAvailable: false } as never);
-    const sync = new PaymentService(db, undefined, qr, toss as never, undefined, undefined, lease as never);
+      { sendTicketEmail: vi.fn() } as never, { isAvailable: false } as never, escrow as never);
+    const sync = new PaymentService(db, undefined, qr, toss as never, undefined, undefined, lease as never, undefined, escrow as never);
     const read = async () => {
       const [pay] = await db.select().from(payments).where(eq(payments.reservationId, reservation.id));
       const [order] = await db.select().from(reservations).where(eq(reservations.id, reservation.id));
@@ -269,7 +270,7 @@ describe('Payment confirm core — PostgreSQL', () => {
         .where(eq(schema.tickets.reservationId, reservation.id));
       return { pay: pay!, order: order!, seat: seat!, items, credentials };
     };
-    return { key, userId, orderId, paymentKey, response, toss, sync, read, reservation, lease };
+    return { key, userId, orderId, paymentKey, response, toss, sync, read, reservation, lease, escrow };
   }
 
   it('acknowledges a deposit webhook after brief contention and preserves the verification window', async () => {
@@ -406,7 +407,7 @@ describe('Payment confirm core — PostgreSQL', () => {
   });
 
   it('holds a seat through issue, duplicate deposits, bank reversal and redeposit without duplicate tickets', async () => {
-    const { read, key, reservation, response, toss, sync, orderId, paymentKey } = await issuedDeposit();
+    const { read, key, reservation, response, toss, sync, orderId, paymentKey, escrow } = await issuedDeposit();
     const pending = await read();
     expect(pending).toMatchObject({ order: { status: 'PENDING_PAYMENT' }, pay: { status: 'IN_PROGRESS', paidAt: null },
       seat: { status: 'locked', lockedBy: reservation.id }, items: [] });
@@ -421,6 +422,7 @@ describe('Payment confirm core — PostgreSQL', () => {
     vi.setSystemTime(Date.now() + 299_999);
     await sync.syncVirtualAccount(callback);
     expect((await read()).items).toHaveLength(0);
+    expect(escrow.onTicketsIssued).not.toHaveBeenCalled();
     vi.setSystemTime(Date.now() + 1);
     const worker = new PendingPaymentExpirationWorker(db, {} as never, undefined, undefined, sync);
     expect((await worker.sweepVirtualAccounts(new Date(), true)).checked).toBeGreaterThan(0);
@@ -429,6 +431,7 @@ describe('Payment confirm core — PostgreSQL', () => {
     expect(paid).toMatchObject({ order: { status: 'CONFIRMED' }, pay: { status: 'DONE' }, seat: { status: 'sold' } });
     expect(paid.items).toHaveLength(1);
     expect(paid.credentials).toHaveLength(1);
+    expect(escrow.onTicketsIssued).toHaveBeenCalledExactlyOnceWith(paid.pay.id);
     const full = buildFullPaymentCancelRequest({ payment: paid.pay, reason: 'refund' });
     const partial = buildTicketItemPaymentCancelRequest({ payment: paid.pay, reason: 'refund',
       ticketItem: { id: paid.items[0]!.id, refundableAmount: 40000 },
@@ -443,9 +446,11 @@ describe('Payment confirm core — PostgreSQL', () => {
     response.status = 'DONE';
     await sync.syncVirtualAccount(callback);
     expect((await read()).items[0]?.status).toBe('expired');
+    expect(escrow.onTicketsIssued).toHaveBeenCalledTimes(1);
     vi.setSystemTime(Date.now() + 300_000);
     await sync.syncVirtualAccount(callback);
     expect(await read()).toMatchObject({ order: { status: 'CONFIRMED' }, items: [{ id: paid.items[0]!.id, status: 'active' }] });
+    expect(escrow.onTicketsIssued).toHaveBeenCalledTimes(2);
   });
 
   it('returns an unpaid account without sending a refund account, after verifying buyer and provider identity', async () => {

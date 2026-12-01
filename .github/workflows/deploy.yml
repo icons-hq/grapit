@@ -39,6 +39,7 @@ env:
   API_MEMORY: ${{ vars.API_CPU == '4' && '2Gi' || '512Mi' }}
   API_CPU_ALLOCATION_FLAG: ${{ vars.API_CPU_ALLOCATION_FLAG || '--cpu-throttling' }}
   BACKGROUND_PROCESSING_ENABLED: ${{ vars.BACKGROUND_PROCESSING_ENABLED || 'false' }}
+  TOSS_ESCROW_DELIVERY_ENABLED: ${{ vars.TOSS_ESCROW_DELIVERY_ENABLED || 'false' }}
   # Sitewide booking gate shared by API, Web and the background worker. Unset keeps
   # the current production behaviour (open). The kill-switch procedure in
   # docs/runbooks/managed-demo-cost-floor.md changes this variable first. The
@@ -449,6 +450,7 @@ jobs:
             DB_POOL_IDLE_TIMEOUT_MS=30000
             DB_POOL_CONNECTION_TIMEOUT_MS=5000
             BACKGROUND_PROCESSING_ENABLED=${{ env.BACKGROUND_PROCESSING_ENABLED }}
+            TOSS_ESCROW_DELIVERY_ENABLED=${{ env.TOSS_ESCROW_DELIVERY_ENABLED }}
             CUTOVER_GATE_LEDGER_PATH=${{ vars.CUTOVER_GATE_LEDGER_PATH || '/app/phase26/26-GATE-LEDGER.json' }}
             CUTOVER_GATE_LEDGER_MAX_AGE_DAYS=${{ vars.CUTOVER_GATE_LEDGER_MAX_AGE_DAYS || '30' }}
             R2_UPLOAD_CACHE_CONTROL_ENABLED=true
@@ -487,6 +489,7 @@ jobs:
             ${{ vars.SMS_CN_PROVIDER == 'sens' && 'NCP_SENS_SECRET_KEY=ncp-sens-secret-key:latest' || '' }}
             SENTRY_DSN=sentry-dsn:latest
             TOSS_SECRET_KEY=toss-secret-key:latest
+            ${{ env.TOSS_ESCROW_DELIVERY_ENABLED == 'true' && 'TOSS_ESCROW_SECRET_KEY=toss-escrow-secret-key:latest' || '' }}
             ${{ vars.TOSS_VIRTUAL_ACCOUNT_REFUND_KEY_CONFIGURED == 'true' && 'TOSS_VIRTUAL_ACCOUNT_REFUND_KEY=toss-virtual-account-refund-key:latest' || '' }}
             TOSS_OVERSEAS_CARD_SECRET_KEY=toss-overseas-card-secret-key:latest
             TOSS_FOREIGN_EASY_PAY_SECRET_KEY=toss-foreign-easy-pay-secret-key:latest

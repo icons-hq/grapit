@@ -330,11 +330,11 @@ describe('TossPaymentsClient', () => {
   });
 
   it('retains the escrow flag without leaking account details on a virtual-account lookup', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ...paidResponse, useEscrow: true,
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ...paidResponse, useEscrow: true, escrowKey: 'escrow-id',
       isPartialCancelable: true, virtualAccount: { bankCode: '20', accountNumber: '1234567890',
         refundReceiveAccount: { accountNumber: '1234567890', holderName: 'fixture' } } }) });
     const snapshot = await client.queryPayment(paidResponse.paymentKey);
-    expect(snapshot).toMatchObject({ useEscrow: true, isPartialCancelable: true, virtualAccount: { bankCode: '20' } });
+    expect(snapshot).toMatchObject({ useEscrow: true, escrowKey: 'escrow-id', isPartialCancelable: true, virtualAccount: { bankCode: '20' } });
     expect(snapshot.virtualAccount).not.toHaveProperty('accountNumber');
     expect(snapshot.virtualAccount).not.toHaveProperty('refundReceiveAccount');
   });
@@ -357,6 +357,38 @@ describe('TossPaymentsClient', () => {
         }),
       }),
     );
+  });
+
+  it('uses the MID individual API key for escrow v2, and submits the direct receipt on the provider product', async () => {
+    const widget = 'test_gsk_fixture';
+    client = new TossPaymentsClient(new ConfigService({ TOSS_SECRET_KEY: widget, TOSS_ESCROW_SECRET_KEY: secretKey }));
+    const escrow = { id: 'escrow/a', mid: 'merchant', targetType: 'PAYMENT', targetId: 'payment', status: 'IN_PROGRESS',
+      products: [{ id: 'product' }], deliveryIds: [] };
+    const delivery = { id: 'delivery', targetType: 'ESCROW_PRODUCT', targetId: 'product', deliveryMethod: 'DIRECT', status: 'COMPLETED' };
+    fetchMock.mockResolvedValueOnce(Response.json({ entityBody: escrow })).mockResolvedValueOnce(Response.json({ entityBody: delivery }));
+    expect(await client.queryEscrow(escrow.id)).toEqual(escrow);
+    const receivedAt = '2026-11-27T10:15:00+09:00';
+    expect(await client.registerDirectDelivery('product', '수령인', receivedAt, 'stable-key')).toEqual(delivery);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'https://api.tosspayments.com/v2/escrows/escrow%2Fa',
+      expect.objectContaining({ method: 'GET', headers: expect.objectContaining({ Authorization: authHeader }) }));
+    const [url, options] = fetchMock.mock.calls[1]!;
+    expect(url).toBe('https://api.tosspayments.com/v2/deliveries');
+    expect(options).toMatchObject({ method: 'POST', headers: { Authorization: authHeader, 'Idempotency-Key': 'stable-key' } });
+    expect(JSON.parse(options.body)).toEqual({ targetType: 'ESCROW_PRODUCT', targetId: 'product', deliveryMethod: 'DIRECT',
+      direct: { receivedAt, receiverName: '수령인', receiverRelation: 'BUYER' } });
+  });
+
+  it('rejects missing or cross-environment individual keys, malformed responses and nested provider errors', async () => {
+    for (const key of ['', 'live_sk_fixture']) {
+      const mixed = new TossPaymentsClient(new ConfigService({ TOSS_SECRET_KEY: 'test_gsk_fixture', TOSS_ESCROW_SECRET_KEY: key }));
+      await expect(mixed.queryEscrow('escrow')).rejects.toMatchObject({ code: 'ESCROW_SECRET_KEY_REQUIRED' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(Response.json({ entityBody: { products: [] } }));
+    await expect(client.queryEscrow('escrow')).rejects.toMatchObject({ code: 'INVALID_PROVIDER_RESPONSE' });
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: 'FORBIDDEN_REGISTERED_DELIVERY', message: 'already registered' } }, { status: 403 }));
+    await expect(client.registerDirectDelivery('product', '수령인', '2026-11-27T10:15:00+09:00', 'stable-key'))
+      .rejects.toMatchObject({ httpStatus: 403, code: 'FORBIDDEN_REGISTERED_DELIVERY' });
   });
 
   it('paginates Toss settlement rows until the final partial page', async () => {

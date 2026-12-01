@@ -1,5 +1,5 @@
 {
-  "id": "2c5d708f-983c-4044-ac70-4a51cba344f9",
+  "id": "caa36e9b-7355-4c59-a061-6c11cb249117",
   "prevId": "d71269c7-7f33-439e-8023-d1eea9dd1805",
   "version": "7",
   "dialect": "postgresql",
@@ -3887,54 +3887,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "wallet_next_check_at": {
-          "name": "wallet_next_check_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_client_exit": {
-          "name": "wallet_client_exit",
-          "type": "varchar(32)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_checked_at": {
-          "name": "wallet_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_support_thread_id": {
-          "name": "wallet_support_thread_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_charge_reported_at": {
-          "name": "wallet_charge_reported_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_retry_at": {
-          "name": "wallet_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_notified_state": {
-          "name": "wallet_notified_state",
-          "type": "varchar(24)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_notice_after": {
-          "name": "wallet_notice_after",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "provider_charge_currency": {
           "name": "provider_charge_currency",
           "type": "varchar(10)",
@@ -4000,28 +3952,6 @@
         }
       },
       "indexes": {
-        "idx_reservations_wallet_due": {
-          "name": "idx_reservations_wallet_due",
-          "columns": [
-            {
-              "expression": "wallet_next_check_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"reservations\".\"wallet_next_check_at\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_reservations_addon_ticket": {
           "name": "idx_reservations_addon_ticket",
           "columns": [
@@ -4182,19 +4112,6 @@
             "id"
           ],
           "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "reservations_wallet_support_thread_id_support_threads_id_fk": {
-          "name": "reservations_wallet_support_thread_id_support_threads_id_fk",
-          "tableFrom": "reservations",
-          "tableTo": "support_threads",
-          "columnsFrom": [
-            "wallet_support_thread_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -10269,6 +10186,95 @@
           "tableTo": "reservations",
           "columnsFrom": [
             "reservation_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.toss_escrow_deliveries": {
+      "name": "toss_escrow_deliveries",
+      "schema": "",
+      "columns": {
+        "payment_id": {
+          "name": "payment_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "confirmed_at": {
+          "name": "confirmed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "varchar(100)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivery_id": {
+          "name": "delivery_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claim_token": {
+          "name": "claim_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "toss_escrow_deliveries_payment_id_payments_id_fk": {
+          "name": "toss_escrow_deliveries_payment_id_payments_id_fk",
+          "tableFrom": "toss_escrow_deliveries",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "payment_id"
           ],
           "columnsTo": [
             "id"
