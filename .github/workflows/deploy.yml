@@ -493,6 +493,7 @@ jobs:
             ${{ vars.TOSS_VIRTUAL_ACCOUNT_REFUND_KEY_CONFIGURED == 'true' && 'TOSS_VIRTUAL_ACCOUNT_REFUND_KEY=toss-virtual-account-refund-key:latest' || '' }}
             TOSS_OVERSEAS_CARD_SECRET_KEY=toss-overseas-card-secret-key:latest
             TOSS_FOREIGN_EASY_PAY_SECRET_KEY=toss-foreign-easy-pay-secret-key:latest
+            TOSS_FOREIGN_EASY_PAY_LOOKUP_SECRET_KEY=toss-foreign-easy-pay-lookup-secret-key:latest
             TOSS_WEBHOOK_SECRET=toss-webhook-secret:latest
             TOSS_OVERSEAS_CARD_WEBHOOK_SECRET=toss-overseas-card-webhook-secret:latest
             QR_TICKET_SECRET=qr-ticket-secret:latest

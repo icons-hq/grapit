@@ -1,6 +1,22 @@
 import type { PaymentMethod } from './types/booking.types';
 import type { PerformanceAllowedPaymentMethod } from './types/performance.types';
 
+// Only documented SDK codes can reach the wallet diagnostic log. Error messages
+// and unknown values can contain customer input and are never sent.
+export const WALLET_SDK_ERROR_CODES = [
+  'NEED_AGREEMENT_WITH_REQUIRED_TERMS', 'NOT_SELECTED_PAYMENT_METHOD', 'NOT_SETUP_AMOUNT',
+  'INVALID_AMOUNT_CURRENCY', 'INVALID_AMOUNT_VALUE', 'INVALID_PARAMETERS', 'INVALID_METHOD_TRANSACTION',
+  'INCORRECT_FAIL_URL_FORMAT', 'INCORRECT_SUCCESS_URL_FORMAT', 'NOT_SUPPORTED_PROMISE',
+  'NOT_SUPPORTED_METHOD', 'PROVIDER_STATUS_UNHEALTHY', 'NETWORK_ERROR', 'UNKNOWN',
+  'USER_CANCEL', 'PAY_PROCESS_CANCELED', 'PAYMENT_REQUEST_ABORTED', 'PAY_PROCESS_ABORTED',
+] as const;
+
+export type WalletSdkErrorCode = (typeof WALLET_SDK_ERROR_CODES)[number];
+
+export function getWalletSdkErrorCode(code: unknown) {
+  return WALLET_SDK_ERROR_CODES.find(known => known === code);
+}
+
 /**
  * Payment method categories a performance can allow and buyer checkout can complete. The
  * admin performance form offers exactly this list, and isCheckoutPaymentMethodAllowed

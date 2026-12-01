@@ -146,6 +146,24 @@ describe('PaymentService.releaseTossPaymentHandoff', () => {
     expect(db.update).not.toHaveBeenCalled();
   });
 
+  it('records the first wallet SDK error without making the order payable again', async () => {
+    db.select.mockReturnValue(createSelectChain([pendingReservation({
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+    })]));
+    const update = createUpdateChain([{ id: 'reservation-handoff' }]);
+    db.update.mockReturnValue(update);
+    const warn = vi.spyOn(service['logger'], 'warn').mockImplementation(() => undefined);
+    const input = { orderId: 'GRP-ALIPAY', userId: 'buyer', clientExit: 'sdk_rejected', sdkErrorCode: 'NETWORK_ERROR' } as const;
+    try {
+      await expect(service.releaseTossPaymentHandoff(input, NOW)).rejects.toBeInstanceOf(ConflictException);
+      update.returning.mockResolvedValueOnce([]);
+      await expect(service.releaseTossPaymentHandoff(input, NOW)).rejects.toBeInstanceOf(ConflictException);
+      expect(update.set).toHaveBeenCalledWith({ walletClientExit: 'sdk_rejected' });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Wallet SDK exit reservationId=reservation-handoff exit=sdk_rejected sdkCode=NETWORK_ERROR');
+      expect(locks.acquirePaymentConfirmLock).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); }
+  });
+
   it('refuses a handoff older than the release window, whose provider result may be unknown', async () => {
     db.select.mockReturnValue(createSelectChain([pendingReservation({
       checkoutStartedAt: new Date(NOW.getTime() - PAYMENT_HANDOFF_RELEASE_WINDOW_MS - 1),

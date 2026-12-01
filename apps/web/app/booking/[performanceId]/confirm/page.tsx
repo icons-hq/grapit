@@ -817,7 +817,7 @@ function ConfirmPageContent() {
         </div>
         <Card className="gap-5 border-border bg-white shadow-sm lg:sticky lg:top-6">
           <CardHeader className="gap-5 px-4 sm:px-6">
-            {(!holderId || paymentDeadlineAt) && <PaymentDeadlineBanner paymentDeadlineAt={paymentDeadlineAt} lockExpiresAt={lockExpiresAt} />}
+            {(!holderId || paymentDeadlineAt) && <PaymentDeadlineBanner paymentDeadlineAt={paymentDeadlineAt} lockExpiresAt={holderId ? null : lockExpiresAt} />}
             <CheckoutAmountSummary seats={selectedSeats} addons={selectedAddons} totalPrice={totalPrice} quote={visibleQuote ?? undefined} />
           </CardHeader>
           <CardContent className="space-y-5 px-4 sm:px-6">

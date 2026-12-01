@@ -555,6 +555,75 @@ describe('TossPaymentWidget', () => {
     expect(apiClientPostMock).not.toHaveBeenCalled();
   });
 
+  describe('Alipay ticket-holder add-on checkout', () => {
+    const wallet = resolvePaymentMethodSelection('ALIPAY', 'uspay').paymentMethod;
+    const quote = { currency: 'USD', amountMinor: 10200, amountDecimal: '102.00', rate: '0.00068', quotedAt: '2026-12-01T02:36:00Z' } as const;
+    const prepared = {
+      orderId: defaultProps.orderId, paymentMethod: wallet, checkoutEnabled: true, providerChargeQuote: quote,
+    } as PrepareReservationResponse;
+    const correctInfo = { code: 'ALIPAY', amount: { currency: 'USD', value: 102 } };
+
+    async function openWidget() {
+      process.env.NEXT_PUBLIC_TOSS_PAYMENT_WIDGET_VARIANT_KEY = 'uspay';
+      const getInfo = vi.fn().mockResolvedValue(correctInfo);
+      getSelectedPaymentMethodMock.mockResolvedValue({ code: 'ALIPAY' });
+      renderPaymentMethodsMock.mockResolvedValue({
+        on: paymentMethodOnMock, getSelectedPaymentMethod: getSelectedPaymentMethodMock,
+        getSelectedPaymentInfo: getInfo, destroy: paymentMethodDestroyMock,
+      });
+      apiClientPostMock.mockResolvedValue({
+        orderId: defaultProps.orderId, method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS',
+        currency: 'USD', successUrl: 'https://grabit.test/complete', failUrl: 'https://grabit.test/confirm',
+        pendingUrl: 'https://grabit.test/pending', checkoutEnabled: true, providerChargeQuote: quote,
+      });
+      const ref = createRef<TossPaymentWidgetRef>();
+      render(<TossPaymentWidget {...defaultProps} amount={150000} customerCountry="CN" selectedSeats={[]} ref={ref} />);
+      await waitFor(() => expect(defaultProps.onReady).toHaveBeenCalled());
+      return { getInfo, pay: () => ref.current!.requestPayment(prepared) };
+    }
+
+    it('keeps the same order payable when setting the wallet amount fails before opening Alipay', async () => {
+      const { getInfo, pay } = await openWidget();
+      getInfo.mockResolvedValueOnce({ ...correctInfo, amount: { currency: 'USD', value: 100 } });
+      const error = new Error('Widget amount temporarily unavailable');
+      setAmountMock.mockRejectedValueOnce(error);
+      await expect(pay()).rejects.toBe(error);
+      expect(apiClientPostMock).not.toHaveBeenCalled();
+      expect(widgetsRequestPaymentMock).not.toHaveBeenCalled();
+
+      await pay();
+      expect(apiClientPostMock).toHaveBeenCalledTimes(1);
+      expect(widgetsRequestPaymentMock).toHaveBeenCalledWith(expect.objectContaining({
+        orderId: prepared.orderId, foreignEasyPay: { country: 'CN', products: [
+          expect.objectContaining({ quantity: 1, currency: 'USD', unitAmount: 102 }),
+        ] },
+      }));
+      // Initial render and the failed attempt only. The retry reads the actual widget amount.
+      expect(setAmountMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { ...correctInfo, code: 'PAYPAL' },
+      { ...correctInfo, amount: { currency: 'USD', value: 101 } },
+    ])('refuses handoff when the widget returns a different method or amount: %j', async (changed) => {
+      const { getInfo, pay } = await openWidget();
+      getInfo.mockResolvedValueOnce({ ...correctInfo, amount: { currency: 'USD', value: 100 } })
+        .mockResolvedValueOnce(changed);
+      await expect(pay()).rejects.toThrow();
+      expect(apiClientPostMock).not.toHaveBeenCalled();
+      expect(widgetsRequestPaymentMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['NETWORK_ERROR', 'unrecognized private detail'])('reports only a known code after the SDK was called: %s', async code => {
+      const { pay } = await openWidget();
+      widgetsRequestPaymentMock.mockRejectedValueOnce(Object.assign(new Error('provider detail'), { code }));
+      await expect(pay()).rejects.toThrow('provider detail');
+      expect(apiClientPostMock).toHaveBeenLastCalledWith('/api/v1/payments/branch/release', {
+        orderId: prepared.orderId, clientExit: 'sdk_rejected', ...(code === 'NETWORK_ERROR' && { sdkErrorCode: code }),
+      }, { showErrorToast: false });
+    });
+  });
+
   it('requests overseas card through the foreign payment widget in USD with provider-charge amount markers', async () => {
     process.env.NEXT_PUBLIC_TOSS_PAYMENT_WIDGET_VARIANT_KEY = 'DEFAULT,uspay';
     apiClientPostMock.mockResolvedValueOnce({

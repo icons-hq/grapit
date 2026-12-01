@@ -24,6 +24,7 @@ import {
   isCheckoutConfigurablePaymentMethod,
   isForeignCheckout,
   isSameCheckoutPaymentMethod,
+  getWalletSdkErrorCode,
 } from '@grabit/shared';
 import { isPaymentCheckoutDismissal } from '@/lib/booking/payment-return';
 import { getCheckoutCopy } from '@/lib/booking/checkout-copy';
@@ -33,6 +34,7 @@ import type {
   PaymentProvider,
   PrepareReservationResponse,
   ProviderChargeQuote,
+  WalletSdkErrorCode,
 } from '@grabit/shared';
 
 const OVERSEAS_PAYMENT_CONSENT_VERSION = '2026-09-21';
@@ -168,6 +170,29 @@ export function isPayableWidgetSelection(selection: PaymentMethodSelection): boo
 function isSameWidgetSelection(a: PaymentMethodSelection, b: PaymentMethodSelection): boolean {
   return (a.unsupported === true) === (b.unsupported === true)
     && isSameCheckoutPaymentMethod(a.paymentMethod, b.paymentMethod);
+}
+
+/** Finish fallible iframe work while the buyer can still retry the prepared order. */
+async function prepareAlipayAmount(
+  widgets: TossPaymentsWidgets,
+  methodWidget: PaymentMethodWidget,
+  quote: ProviderChargeQuote,
+  mismatchMessage: string,
+) {
+  const amount = { currency: quote.currency, value: quote.amountMinor / 100 };
+  // Older cached widget scripts have no amount readback.
+  if (typeof methodWidget.getSelectedPaymentInfo !== 'function') {
+    await widgets.setAmount(amount);
+    return methodWidget.getSelectedPaymentMethod();
+  }
+  let info = await methodWidget.getSelectedPaymentInfo();
+  const matchesQuote = (actual: typeof info.amount) => actual.currency === amount.currency && actual.value === amount.value;
+  if (!matchesQuote(info.amount)) {
+    await widgets.setAmount(amount);
+    info = await methodWidget.getSelectedPaymentInfo();
+    if (!matchesQuote(info.amount)) throw new Error(mismatchMessage);
+  }
+  return info;
 }
 
 export interface TossPaymentBranchResponse {
@@ -449,9 +474,13 @@ function getHttpStatus(error: unknown): number | null {
  * payment, a free confirm lease and no confirm attempt. Any refusal leaves the order
  * in status review.
  */
-async function releaseTossPaymentHandoff(orderId: string, clientExit?: 'handoff_reply_unknown' | 'before_sdk_request' | 'sdk_dismissed' | 'sdk_rejected'): Promise<void> {
+async function releaseTossPaymentHandoff(
+  orderId: string,
+  clientExit?: 'handoff_reply_unknown' | 'before_sdk_request' | 'sdk_dismissed' | 'sdk_rejected',
+  sdkErrorCode?: WalletSdkErrorCode,
+): Promise<void> {
   try {
-    await apiClient.post('/api/v1/payments/branch/release', { orderId, ...(clientExit && { clientExit }) }, {
+    await apiClient.post('/api/v1/payments/branch/release', { orderId, ...(clientExit && { clientExit }), ...(sdkErrorCode && { sdkErrorCode }) }, {
       showErrorToast: false,
     });
   } catch {
@@ -750,9 +779,6 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
             : checkoutCopy.methodNotAllowed);
         }
         const selection = selectedPaymentMethodRef.current;
-        if (agreementAgreedRef.current === false) {
-          throw new Error(confirmCopy.agreePaymentTerms);
-        }
 
         if (prepareResult && (prepareResult.orderId !== orderId
           || !isSameCheckoutPaymentMethod(prepareResult.paymentMethod, selection.paymentMethod))) {
@@ -788,6 +814,18 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
         failUrl.searchParams.set('error', 'true');
         failUrl.searchParams.set('resumeOrderId', orderId);
         const branchPaymentMethod = prepareResult?.paymentMethod ?? selection.paymentMethod;
+        const alipayQuote = selection.paymentMethod.provider === 'ALIPAY_PLUS' ? providerChargeQuote : undefined;
+        if (alipayQuote) {
+          const readyMethod = await prepareAlipayAmount(widgets, paymentMethodWidget, alipayQuote, checkoutCopy.walletAmountChanged);
+          const current = resolvePaymentMethodSelection(readyMethod.code, paymentWidgetVariantKey);
+          if (!isSameWidgetSelection(selection, current)) {
+            updateSelectedPaymentMethod(readyMethod);
+            throw new Error(checkoutCopy.methodChanged);
+          }
+          if (paymentMethodWidget !== paymentWidgetInstanceRef.current
+            || !isSameWidgetSelection(selection, selectedPaymentMethodRef.current)) throw new Error(checkoutCopy.methodChanged);
+        }
+        if (agreementAgreedRef.current === false) throw new Error(confirmCopy.agreePaymentTerms);
         let branch: TossPaymentBranchResponse;
         try {
           branch = await apiClient.post<TossPaymentBranchResponse>('/api/v1/payments/branch', {
@@ -839,7 +877,13 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
             ));
           }
 
-          if (branchForRequest.providerChargeQuote) {
+          if (alipayQuote && (branchForRequest.orderId !== orderId || branchForRequest.provider !== 'ALIPAY_PLUS'
+            || branchForRequest.method !== 'FOREIGN_EASY_PAY' || branchForRequest.currency !== alipayQuote.currency
+            || branchForRequest.providerChargeQuote?.amountMinor !== alipayQuote.amountMinor
+            || branchForRequest.providerChargeQuote.currency !== alipayQuote.currency)) {
+            throw new Error(checkoutCopy.walletAmountChanged);
+          }
+          if (!alipayQuote && branchForRequest.providerChargeQuote) {
             await widgets.setAmount(resolvePaymentRequestAmount({
               amount,
               currency: branchForRequest.currency,
@@ -861,7 +905,8 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
 
           // The buyer can change an iframe selection while the branch request is in flight.
           // Never send its amount/return contract to a different provider selection.
-          if (!isSameWidgetSelection(selection, selectedPaymentMethodRef.current)) {
+          if (paymentMethodWidget !== paymentWidgetInstanceRef.current
+            || !isSameWidgetSelection(selection, selectedPaymentMethodRef.current)) {
             throw new Error(checkoutCopy.methodChanged);
           }
           calledSdk = true;
@@ -869,9 +914,11 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
             requestPayload as Parameters<TossPaymentsWidgets['requestPayment']>[0],
           );
         } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
           const exit = !calledSdk ? 'before_sdk_request'
-            : isPaymentCheckoutDismissal((error as { code?: unknown } | null)?.code) ? 'sdk_dismissed' : 'sdk_rejected';
-          await releaseTossPaymentHandoff(orderId, pendingUrl ? exit : undefined);
+            : isPaymentCheckoutDismissal(code) ? 'sdk_dismissed' : 'sdk_rejected';
+          await releaseTossPaymentHandoff(orderId, pendingUrl ? exit : undefined,
+            pendingUrl && calledSdk ? getWalletSdkErrorCode(code) : undefined);
           throw error;
         }
       },
@@ -891,6 +938,7 @@ export const TossPaymentWidget = forwardRef<TossPaymentWidgetRef, TossPaymentWid
       onPaymentDeadlineChange,
       onPaymentMethodChange,
       paymentWidgetVariantKey,
+      updateSelectedPaymentMethod,
       widgetCopy,
       confirmCopy,
       checkoutCopy,

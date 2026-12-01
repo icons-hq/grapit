@@ -62,7 +62,7 @@ import type {
   CancellationQuote,
   EndCheckoutResponse,
 } from '@grabit/shared';
-import { TICKET_SERVICE_FEE_KRW } from '@grabit/shared';
+import { TICKET_SERVICE_FEE_KRW, type WalletSdkErrorCode } from '@grabit/shared';
 import { TossPaymentsClient, TOSS_CANCEL_TIMEOUT_MS, TOSS_TRANSACTION_PAGE_SIZE, type TossPaymentResponse } from './toss-payments.client.js';
 import { ProviderChargeQuoteService } from './provider-charge-quote.service.js';
 import {
@@ -212,6 +212,7 @@ export interface TossPaymentBranch {
 
 export interface TossPaymentHandoffReleaseRequest {
   clientExit?: 'handoff_reply_unknown' | 'before_sdk_request' | 'sdk_dismissed' | 'sdk_rejected';
+  sdkErrorCode?: WalletSdkErrorCode;
   orderId: string;
   userId: string;
 }
@@ -767,8 +768,12 @@ export class PaymentService {
 
     if (input.clientExit && reservation.checkoutPaymentMethod?.method === 'FOREIGN_EASY_PAY'
       && isAsyncApprovalForeignEasyPayProvider(reservation.checkoutPaymentMethod.provider)) {
-      await this.db.update(reservations).set({ walletClientExit: input.clientExit }).where(and(
-        eq(reservations.id, reservation.id), eq(reservations.status, 'PENDING_PAYMENT'), isNull(reservations.walletClientExit)));
+      const [firstExit] = await this.db.update(reservations).set({ walletClientExit: input.clientExit }).where(and(
+        eq(reservations.id, reservation.id), eq(reservations.status, 'PENDING_PAYMENT'), isNull(reservations.walletClientExit)))
+        .returning({ id: reservations.id });
+      if (firstExit && input.sdkErrorCode && (input.clientExit === 'sdk_rejected' || input.clientExit === 'sdk_dismissed')) {
+        this.logger.warn(`Wallet SDK exit reservationId=${reservation.id} exit=${input.clientExit} sdkCode=${input.sdkErrorCode}`);
+      }
     }
     const handoffAgeMs = now.getTime() - reservation.checkoutStartedAt.getTime();
     if (
@@ -1160,8 +1165,8 @@ export class PaymentService {
     const [payment] = await this.db.select({ paymentKey: payments.paymentKey })
       .from(payments).where(eq(payments.reservationId, reservation.id));
     try {
-      // Widget keys support transaction lookup and paymentKey lookup, but not
-      // order-ID lookup. Browser Back can lose pendingUrl and its paymentKey.
+      // A browser can return without a payment key. Discover it by exact order
+      // or ledger, then recheck the payment with the wallet widget account.
       const paymentKey = payment?.paymentKey
         ?? await this.findAsyncCheckoutPaymentKey(input.orderId, reservation.createdAt, deadlineMs);
       // A successfully queried but empty ledger does not prove an async wallet
@@ -1347,16 +1352,13 @@ export class PaymentService {
   private async findAsyncCheckoutPaymentKey(orderId: string, createdAt: Date | null, deadlineMs?: number): Promise<string | null> {
     const now = new Date();
     if (!this.isValidDate(createdAt) || createdAt > now) throw new Error('Invalid checkout date');
-    if (deadlineMs) {
-      // Some MIDs expose a terminal payment by order before it enters the approval ledger.
-      // Only a verified matching payment is useful. Absence or an unsupported MID proves nothing.
-      try {
-        const payment = await this.tossClient!.queryPaymentByOrderId(orderId, {
-          secretKeyScope: 'foreign-easy-pay', timeoutMs: this.remainingLookupMs(deadlineMs),
-        });
-        if (payment.orderId === orderId && payment.paymentKey) return payment.paymentKey;
-      } catch { /* Continue with the foreign MID's transaction ledger. */ }
-    }
+    // Expired sessions can exist at Toss without a sale in the ledger.
+    try {
+      const payment = await this.tossClient!.queryPaymentByOrderId(orderId, {
+        secretKeyScope: 'foreign-easy-pay', ...(deadlineMs ? { timeoutMs: this.remainingLookupMs(deadlineMs) } : {}),
+      });
+      if (payment.orderId === orderId && payment.paymentKey) return payment.paymentKey;
+    } catch { /* A missing order or lookup failure still requires a ledger check. */ }
     const rows = await this.tossClient!.queryTransactions({
       ...(deadlineMs ? { timeoutMs: this.remainingLookupMs(deadlineMs) } : {}),
       startDate: formatTossKstDateTime(new Date(createdAt.getTime() - 10 * 60_000)),

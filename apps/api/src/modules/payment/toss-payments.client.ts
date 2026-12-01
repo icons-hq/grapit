@@ -209,6 +209,7 @@ export class TossPaymentsClient {
   private readonly escrowSecretKey: string;
   private readonly overseasCardSecretKey: string;
   private readonly foreignEasyPaySecretKey: string;
+  private readonly foreignEasyPayLookupSecretKey: string;
   private readonly baseUrl = 'https://api.tosspayments.com/v1';
 
   constructor(private readonly configService: ConfigService) {
@@ -218,6 +219,7 @@ export class TossPaymentsClient {
       this.configService.get<string>('TOSS_OVERSEAS_CARD_SECRET_KEY', '');
     this.foreignEasyPaySecretKey =
       this.configService.get<string>('TOSS_FOREIGN_EASY_PAY_SECRET_KEY', '');
+    this.foreignEasyPayLookupSecretKey = (this.configService.get<string>('TOSS_FOREIGN_EASY_PAY_LOOKUP_SECRET_KEY') ?? '').trim();
   }
 
   get virtualAccountMid(): string {
@@ -467,11 +469,20 @@ export class TossPaymentsClient {
     return minimizeVirtualAccountSnapshot(data as TossPaymentResponse);
   }
 
-  /** Some widget MIDs do not support order lookup. An error is never non-payment evidence. */
+  /** Order lookup requires the individual API key of the same MID. A miss is inconclusive. */
   async queryPaymentByOrderId(orderId: string, options: TossPaymentRequestOptions = {}): Promise<TossPaymentResponse> {
+    const accountSecret = this.getSecretKey(options.secretKeyScope);
+    let lookupKey = accountSecret;
+    if (options.secretKeyScope === 'foreign-easy-pay') {
+      lookupKey = this.foreignEasyPayLookupSecretKey || accountSecret;
+      const mode = /^(test|live)_g?sk_/.exec(accountSecret)?.[1];
+      if (!mode || !lookupKey.startsWith(`${mode}_sk_`)) {
+        throw new TossPaymentError('WALLET_ORDER_LOOKUP_UNAVAILABLE', '해외 지갑 주문 조회용 개별 연동 키가 없습니다.');
+      }
+    }
     const response = await fetch(`${this.baseUrl}/payments/orders/${encodeURIComponent(orderId)}`, {
       method: 'GET', signal: AbortSignal.timeout(Math.min(TOSS_QUERY_TIMEOUT_MS, options.timeoutMs ?? TOSS_QUERY_TIMEOUT_MS)),
-      headers: { Authorization: this.getAuthHeader(options.secretKeyScope) },
+      headers: { Authorization: 'Basic ' + Buffer.from(lookupKey + ':').toString('base64') },
     });
     const data: unknown = await response.json();
     if (!response.ok) throw this.toPaymentError(data, '결제 상태 조회에 실패했습니다', response.status);

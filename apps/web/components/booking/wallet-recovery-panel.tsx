@@ -52,7 +52,7 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
     <h2 className="text-lg font-semibold">{copy[state]}</h2>
     {(state === 'checking' || state === 'finalizing') && <>
       <p>{copy.tracking}</p>
-      {deadlinePassed && <p className="text-sm">{recovery.deadlinePassed}</p>}
+      {deadlinePassed && <p className="text-sm">{reservation.addonTicketItemId ? recovery.addonDeadlinePassed : recovery.deadlinePassed}</p>}
       {lastCheck > 0 && <p className="text-sm">{recovery.lastChecked} · {date(lastCheck)}</p>}
       {review?.nextCheckAt && <p className="text-sm">{copy.next} · {date(review.nextCheckAt)}</p>}
       {(reported || review?.supportOpened) && <p role="status">{reported ? copy.reported : copy.opened}</p>}

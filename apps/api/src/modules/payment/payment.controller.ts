@@ -1,6 +1,6 @@
 import { Body, Controller, HttpCode, NotFoundException, Post, Request, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
-import { paymentMethodSchema } from '@grabit/shared';
+import { paymentMethodSchema, WALLET_SDK_ERROR_CODES } from '@grabit/shared';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { FeatureFlagsService } from '../feature-flags/feature-flags.service.js';
 import { AdmissionGuard } from '../queue/guards/admission.guard.js';
@@ -23,6 +23,7 @@ const paymentBranchReleaseSchema = z.object({
 
 const handoffReleaseSchema = paymentBranchReleaseSchema.extend({
   clientExit: z.enum(['handoff_reply_unknown','before_sdk_request','sdk_dismissed','sdk_rejected']).optional(),
+  sdkErrorCode: z.enum(WALLET_SDK_ERROR_CODES).optional().catch(undefined),
 });
 
 type PaymentBranchReleaseDto = z.infer<typeof paymentBranchReleaseSchema>;

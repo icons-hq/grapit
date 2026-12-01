@@ -73,6 +73,32 @@ for (const viewport of VIEWPORTS) {
   test.describe(`booking payment recovery (${viewport.name})`, () => {
     test.use({ viewport: viewport.size });
 
+    test('expired add-on deadline keeps the original ticket separate from the pending wallet payment', async ({ page }) => {
+      const now = Date.now();
+      const order = preparedOrder(now, {
+        addonTicketItemId: 'ticket-e2e-addon', addonParentReservationId: 'reservation-e2e-parent',
+        seats: [], totalAmount: 150000, addons: [{ addonId: 'photo', seatKey: '1F:A-34', unitIndex: 1, price: 150000,
+          displayCopy: { 'zh-CN': { name: 'PHOTO 2:1', description: 'PHOTO 2:1' } } }],
+        checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+        checkoutStartedAt: new Date(now - 20 * 60_000).toISOString(), paymentDeadlineAt: new Date(now - 10 * 60_000).toISOString(),
+        providerChargeQuote: { currency: 'USD', amountDecimal: '102.00', amountMinor: 10200 },
+        walletState: 'checking',
+      });
+      const calls = { prepare: 0, branch: 0 };
+      await mockResumedOrder(page, order, calls);
+      let checks = 0;
+      await page.route('**/api/v1/payments/status-check', route => { checks++; return fulfillJson(route, 200, { outcome: 'checked' }); });
+      await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
+      const notice = page.getByText('加购付款时间已过。原门票不受影响，请查询本次加购的付款结果。');
+      await expect(notice).toBeVisible();
+      await expect(page.getByText('座位保留时间已过', { exact: false })).toHaveCount(0);
+      await page.getByRole('button', { name: '重新查询付款状态' }).click();
+      await expect.poll(() => checks).toBeGreaterThan(0);
+      await expect(notice).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`addon-wallet-pending-${viewport.name}.png`) });
+      expect(calls).toEqual({ prepare: 0, branch: 0 });
+    });
+
     test('Chinese wallet browser return preserves the order, reports a debit and rebooks the verified expired showtime', async ({ page }) => {
       let expired = false, reported = false;
       const calls = { prepare: 0, branch: 0, report: 0, end: 0 };
