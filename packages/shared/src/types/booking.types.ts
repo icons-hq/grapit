@@ -291,7 +291,10 @@ export interface QrTicket {
   emailedAt?: string | null;
 }
 
+export type WalletRecoveryState = 'checking' | 'finalizing' | 'paid' | 'expired' | 'ended' | 'refund_pending' | 'refunded';
+
 export interface ReservationListItem {
+  walletState?: WalletRecoveryState | null;
   id: string;
   reservationNumber: string;
   status: ReservationStatus;
@@ -307,6 +310,12 @@ export interface ReservationListItem {
 }
 
 export interface ReservationDetail extends ReservationListItem {
+  walletReview?: {
+    checkedAt: string | null;
+    nextCheckAt: string | null;
+    supportOpened: boolean;
+    chargeReported: boolean;
+  };
   addonTicketItemId?: string;
   addonParentReservationId?: string;
   ticketRefundAmount?: number | null;
@@ -354,6 +363,10 @@ export interface PaymentInfo {
 }
 
 export interface BookingStats {
+  walletRecovery?: {
+    delayedOrders: number; expiredGroups: number; retriedGroups: number; rebookedGroups: number;
+    expiredOrders: number; beforeSdk: number; sdkDismissed: number; sdkRejected: number; branchUnknown: number;
+  };
   totalBookings: number;
   totalRevenue: number;
   cancelRate: number;

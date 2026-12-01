@@ -9,6 +9,7 @@ import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
 import { use, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthGuard } from '@/components/auth/auth-guard';
+import { PaymentRecoveryPanel } from '@/components/booking/payment-recovery-panel';
 import { ReservationDetailView } from '@/components/reservation/reservation-detail';
 import {
   useReservationDetail,
@@ -40,9 +41,10 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
   const cancellationCopy = getCancellationCopy(locale);
 
   const parentId = reservation?.addonParentReservationId;
+  const showWalletDetail = Boolean(parentId && reservation?.walletState && reservation.walletState !== 'paid');
   useEffect(() => {
-    if (parentId) router.replace(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale));
-  }, [parentId, router, locale]);
+    if (parentId && !showWalletDetail) router.replace(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale));
+  }, [parentId, showWalletDetail, router, locale]);
 
   async function handleCancel(reason: string, expected?: CancellationExpectation) {
     try {
@@ -111,6 +113,17 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
           </div>
         )}
 
+        {reservation && showWalletDetail && <div className="space-y-4">
+          <h1 className="text-xl font-semibold">{reservation.performanceTitle}</h1>
+          <p>{reservation.reservationNumber}</p>
+          <PaymentRecoveryPanel reservation={reservation} locale={locale} onCheck={paymentCheck.check}
+            checking={paymentCheck.checking} checkedAt={paymentCheck.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
+            onReselect={() => void checkoutRestart.restart(reservation, false)} changingMethod={checkoutRestart.restarting}
+            changeError={checkoutRestart.restartError} />
+          <Button variant="outline" onClick={() => router.push(getLocalizedPathname(`/mypage/reservations/${parentId}`, locale))}>
+            {getCheckoutCopy(locale).tickets}
+          </Button>
+        </div>}
         {reservation && !parentId && (
           <ReservationDetailView
             reservation={reservation}
@@ -121,7 +134,7 @@ export default function ReservationDetailPage({ params }: ReservationDetailPageP
             onCheckPayment={paymentCheck.check}
             isCheckingPayment={paymentCheck.checking}
             providerUnavailable={paymentCheck.providerUnavailable}
-            paymentCheckedAt={dataUpdatedAt}
+            paymentCheckedAt={reservation.walletState ? paymentCheck.checkedAt : dataUpdatedAt}
             onChangePaymentMethod={() => checkoutRestart.restart(reservation)}
             isChangingPaymentMethod={checkoutRestart.restarting}
             paymentChangeError={checkoutRestart.restartError}

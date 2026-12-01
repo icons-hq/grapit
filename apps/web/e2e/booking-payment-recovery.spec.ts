@@ -73,6 +73,55 @@ for (const viewport of VIEWPORTS) {
   test.describe(`booking payment recovery (${viewport.name})`, () => {
     test.use({ viewport: viewport.size });
 
+    test('Chinese wallet browser return preserves the order, reports a debit and rebooks the verified expired showtime', async ({ page }) => {
+      let expired = false, reported = false;
+      const calls = { prepare: 0, branch: 0, report: 0, end: 0 };
+      const errors: string[] = [];
+      page.on('pageerror', e => errors.push(e.message));
+      const now = Date.now();
+      const order = preparedOrder(now, {
+        checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+        walletState: 'checking', checkoutStartedAt: new Date(now - 40 * 60_000).toISOString(),
+        paymentDeadlineAt: new Date(now - 30 * 60_000).toISOString(),
+      });
+      await mockResumedOrder(page, order, calls);
+      await page.route('**/api/v1/reservations?orderId=**', route => fulfillJson(route, 200, {
+        ...order, walletState: expired ? 'expired' : 'checking', status: expired ? 'FAILED' : 'PENDING_PAYMENT',
+        walletReview: { nextCheckAt: new Date(now + 5 * 60_000).toISOString(), checkedAt: new Date(now).toISOString(),
+          chargeReported: reported, supportOpened: reported },
+      }));
+      await page.route('**/api/v1/payments/wallet/charge-report', route => {
+        expect(route.request().postDataJSON().orderId).toBe(ORDER_ID);
+        calls.report++; reported = true; return fulfillJson(route, 200, { received: true });
+      });
+      await page.route('**/api/v1/payments/status-check', route => {
+        expired = true; return fulfillJson(route, 200, { outcome: 'checked' });
+      });
+      await page.route('**/api/v1/payments/checkout/end', route => {
+        expect(expired).toBe(true); calls.end++; return fulfillJson(route, 200, { ended: true, canKeepSelection: false });
+      });
+      await page.route('https://wallet.example.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Wallet fixture</title>钱包' }));
+      await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
+      const heading = page.getByRole('heading', { name: '正在核实支付结果' });
+      await expect(heading).toBeVisible();
+      await page.goto('https://wallet.example.test/checkout');
+      await page.goBack();
+      await expect(heading).toBeVisible();
+      await expect(page.getByRole('button', { name: '重新预订同一场次' })).toHaveCount(0);
+      await page.screenshot({ path: test.info().outputPath(`wallet-checking-${viewport.name}.png`) });
+      await page.getByRole('button', { name: '我的钱包已扣款' }).click();
+      await expect(page.getByText('已收到您的扣款反馈。')).toBeVisible();
+      await page.reload();
+      await expect(page.getByText('已收到您的扣款反馈。')).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`wallet-return-${viewport.name}.png`) });
+      await page.getByRole('button', { name: '重新查询付款状态' }).click();
+      await expect(page.getByRole('heading', { name: '支付已过期' })).toBeVisible();
+      await page.getByRole('button', { name: '重新预订同一场次' }).click();
+      await expect(page).toHaveURL(new RegExp(`/zh-CN/booking/${PERFORMANCE_ID}\\?showtimeId=${SHOWTIME_ID}`));
+      expect(calls).toEqual({ prepare: 0, branch: 0, report: 1, end: 1 });
+      expect(errors).toEqual([]);
+    });
+
     test('continue payment pays the prepared order after the queue access window without a new prepare', async ({
       page,
     }) => {
@@ -337,6 +386,38 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+test('wallet deadlines update in an open tab without a reload', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  const order = preparedOrder(now, {
+    checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+    checkoutStartedAt: new Date(now - 60_000).toISOString(),
+    paymentDeadlineAt: new Date(now + 60_000).toISOString(),
+    showDateTime: new Date(now + 180_000).toISOString(),
+  });
+  await mockResumedOrder(page, order, { prepare: 0, branch: 0 });
+  let expired = false;
+  await page.route('**/api/v1/reservations?orderId=**', route => fulfillJson(route, 200, {
+    ...order, walletState: expired ? 'expired' : 'checking', status: expired ? 'FAILED' : 'PENDING_PAYMENT',
+  }));
+  await page.route('**/api/v1/payments/status-check', route => {
+    expired = true;
+    return fulfillJson(route, 200, { outcome: 'checked' });
+  });
+
+  await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
+  await expect(page.getByRole('heading', { name: '正在核实支付结果' })).toBeVisible();
+  const deadlineNotice = page.getByText('座位保留时间已过，请先确认付款结果。');
+  await expect(deadlineNotice).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await expect(deadlineNotice).toBeVisible();
+  await page.getByRole('button', { name: '重新查询付款状态' }).click();
+  const rebook = page.getByRole('button', { name: '重新预订同一场次' });
+  await expect(rebook).toBeVisible();
+  await page.clock.fastForward(120_000);
+  await expect(rebook).toHaveCount(0);
+});
 
 const SHOWTIME_CLOSED = '이미 시작된 회차는 예매할 수 없습니다.';
 const METHOD_NOT_ALLOWED = '이 공연에서 사용할 수 없는 결제수단입니다. 다른 결제수단을 선택해 주세요.';

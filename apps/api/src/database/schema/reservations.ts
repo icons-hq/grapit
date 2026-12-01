@@ -3,6 +3,7 @@ import { pgTable, uuid, varchar, integer, timestamp, pgEnum, index, jsonb, boole
 import type { PaymentMethod } from '@grabit/shared';
 import { users } from './users.js';
 import { ticketItems } from './ticket-items.js';
+import { supportThreads } from './support-threads.js';
 import { showtimes } from './showtimes.js';
 
 export const reservationStatusEnum = pgEnum('reservation_status', [
@@ -32,6 +33,14 @@ export const reservations = pgTable('reservations', {
   addonAmount: integer('addon_amount').notNull().default(0),
   checkoutPaymentMethod: jsonb('checkout_payment_method').$type<PaymentMethod>(),
   checkoutStartedAt: timestamp('checkout_started_at', { withTimezone: true }),
+  walletNextCheckAt: timestamp('wallet_next_check_at', { withTimezone: true }),
+  walletClientExit: varchar('wallet_client_exit', { length: 32 }),
+  walletCheckedAt: timestamp('wallet_checked_at', { withTimezone: true }),
+  walletSupportThreadId: uuid('wallet_support_thread_id').references((): AnyPgColumn => supportThreads.id, { onDelete: 'set null' }),
+  walletChargeReportedAt: timestamp('wallet_charge_reported_at', { withTimezone: true }),
+  walletRetryAt: timestamp('wallet_retry_at', { withTimezone: true }),
+  walletNotifiedState: varchar('wallet_notified_state', { length: 24 }),
+  walletNoticeAfter: timestamp('wallet_notice_after', { withTimezone: true }),
   providerChargeCurrency: varchar('provider_charge_currency', { length: 10 }),
   providerChargeAmountMinor: integer('provider_charge_amount_minor'),
   providerChargeRate: varchar('provider_charge_rate', { length: 50 }),
@@ -44,6 +53,7 @@ export const reservations = pgTable('reservations', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
+  index('idx_reservations_wallet_due').on(table.walletNextCheckAt, table.id).where(sql`${table.walletNextCheckAt} is not null`),
   index('idx_reservations_addon_ticket').on(table.addonTicketItemId).where(sql`${table.addonTicketItemId} is not null`),
   index('idx_reservations_user_id').on(table.userId),
   index('idx_reservations_showtime_id').on(table.showtimeId),

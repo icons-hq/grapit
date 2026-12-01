@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
 import { getClientLocale } from '@/lib/i18n/client-copy';
 import { getVisibleCopy, type VisibleCopy } from '@/lib/i18n/visible-copy';
+import { getWalletRecoveryCopy } from '@grabit/shared';
 import type { ReservationListItem, ReservationStatus } from '@grabit/shared';
 
 const STATUS_CONFIG: Record<
@@ -69,7 +70,7 @@ export function ReservationCard({ reservation }: ReservationCardProps) {
   const statusConfig = STATUS_CONFIG[reservation.status];
   const statusLabel = reservation.isPartiallyCancelled
     ? copy.reservation.status.partiallyCancelled
-    : copy.reservation.status[statusConfig.labelKey];
+    : reservation.walletState ? getWalletRecoveryCopy(locale)[reservation.walletState] : copy.reservation.status[statusConfig.labelKey];
   const dateFormatted = formatDate(reservation.showDateTime, locale);
   const seatSummary = formatSeatSummary(
     reservation.seats,

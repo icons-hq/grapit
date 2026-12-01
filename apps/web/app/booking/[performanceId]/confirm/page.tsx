@@ -675,20 +675,21 @@ function ConfirmPageContent() {
 
   // A browser back/BFCache return retains the order context instead of sending
   // the buyer to a generic completion/error screen. Only provider evidence ends it.
-  if (returnOrderId && !isProcessing && recovery.state === 'processing' && recovery.reservation) {
+  if (returnOrderId && !isProcessing && recovery.reservation &&
+    (recovery.state === 'processing' || (recovery.state === 'ended' && recovery.reservation.walletState))) {
     const saved = recovery.reservation;
     return <main className="mx-auto w-full max-w-2xl space-y-6 px-4 py-8 md:px-6">
       <h1 className="text-2xl font-semibold">{checkoutCopy.title}</h1>
       <OrderSummary performanceTitle={saved.performanceTitle} posterUrl={saved.posterUrl}
         showDateTime={saved.showDateTime} venue={saved.venue} seats={saved.seats} />
       <PaymentRecoveryPanel reservation={saved} locale={locale} onCheck={paymentCheck.check}
-        checking={paymentCheck.checking} checkedAt={recovery.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
+        checking={paymentCheck.checking} checkedAt={saved.walletState ? paymentCheck.checkedAt : recovery.checkedAt} providerUnavailable={paymentCheck.providerUnavailable}
         onChangeMethod={() => checkoutRestart.restart(saved)}
         onReselect={() => void checkoutRestart.restart(saved, false)}
         changingMethod={checkoutRestart.restarting} changeError={checkoutRestart.restartError} />
-      <CheckoutAmountSummary seats={saved.seats} addons={saved.addons ?? []} totalPrice={saved.totalAmount}
+      {(!saved.walletState || saved.walletState === 'checking' || saved.walletState === 'finalizing') && <CheckoutAmountSummary seats={saved.seats} addons={saved.addons ?? []} totalPrice={saved.totalAmount}
         quote={saved.paymentInfo?.providerChargeQuote ?? saved.providerChargeQuote} awaitingResult
-        paid={['DONE', 'PARTIAL_CANCELED'].includes(saved.paymentInfo?.status ?? '')} />
+        paid={['DONE', 'PARTIAL_CANCELED'].includes(saved.paymentInfo?.status ?? '')} />}
       <Button variant="ghost" onClick={() => router.replace(ticketsPath)}>{checkoutCopy.tickets}</Button>
     </main>;
   }

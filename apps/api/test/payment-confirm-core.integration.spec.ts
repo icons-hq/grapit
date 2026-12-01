@@ -29,6 +29,8 @@ import {
   type PgBossContract,
 } from '../src/modules/jobs/pgboss.provider.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
+import { AdminBookingService } from '../src/modules/admin/admin-booking.service.js';
+import { WalletRecoveryService } from '../src/modules/payment/wallet-recovery.service.js';
 import { PaymentWebhookController } from '../src/modules/payment/payment-webhook.controller.js';
 import { PaymentConfirmReconcileWorker } from '../src/modules/reservation/payment-confirm-reconcile.worker.js';
 import {
@@ -171,6 +173,78 @@ describe('Payment confirm core — PostgreSQL', () => {
   }
 
   afterEach(() => vi.useRealTimers());
+
+  it('allows rebooking after a local deadline expires before the wallet opens', async () => {
+    const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' } });
+    await endClientWindows(reservation.id);
+    await db.update(reservations).set({ checkoutStartedAt: null }).where(eq(reservations.id, reservation.id));
+    await new PendingPaymentExpirationWorker(db, {} as never).sweepExpiredPendingPayments();
+
+    const service = new PaymentService(db);
+    await expect(service.endUnconfirmedCheckout({ orderId: reservation.tossOrderId!, userId, keepSelection: true }))
+      .resolves.toMatchObject({ ended: true, canKeepSelection: false });
+    const [ended] = await db.select().from(reservations).where(eq(reservations.id, reservation.id));
+    expect(ended).toMatchObject({ status: 'FAILED', checkoutStartedAt: null, walletRetryAt: expect.any(Date) });
+    expect(await db.select().from(payments).where(eq(payments.reservationId, reservation.id))).toHaveLength(0);
+  });
+
+  it('checks a missing-key wallet offline, coalesces operator cases and only releases retry after a verified expiry', async () => {
+    const { reservation, userId } = await pendingOrder({ showtimeAt: new Date('2099-01-01'),
+      checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+      providerChargeAmountMinor: 3536 });
+    const id = reservation.id, orderId = reservation.tossOrderId!, paymentKey = randomUUID();
+    const started = new Date(Date.now() - 45 * 60_000);
+    await db.update(reservations).set({ checkoutStartedAt: started, createdAt: started }).where(eq(reservations.id, id));
+    const toss = { queryPaymentByOrderId: vi.fn().mockRejectedValue(new Error('NOT_FOUND_MERCHANT')),
+      queryTransactions: vi.fn().mockResolvedValue([]), queryPayment: vi.fn() };
+    const lock = { acquirePaymentConfirmLock: async () => true, refreshPaymentConfirmLock: async () => true,
+      releasePaymentConfirmLock: async () => {} };
+    const service = new PaymentService(db, undefined, undefined, toss as never, undefined, undefined, lock as never);
+    const mail = { sendWalletUpdate: vi.fn().mockResolvedValue({ success: true }) };
+    const review = new WalletRecoveryService(db, service, mail as never);
+    const read = async () => (await db.select().from(reservations).where(eq(reservations.id, id)))[0]!;
+    await Promise.all([review.sweep(), review.sweep()]);
+    expect(toss.queryTransactions).toHaveBeenCalledTimes(1);
+    const pending = await read();
+    expect(pending).toMatchObject({ status: 'PENDING_PAYMENT', walletChargeReportedAt: null });
+    expect(pending.walletCheckedAt).toBeInstanceOf(Date);
+    expect(pending.walletSupportThreadId).toBeTruthy();
+    await expect(service.endUnconfirmedCheckout({ orderId, userId, keepSelection: false })).rejects.toThrow();
+    await expect(review.openCase(orderId, randomUUID(), true)).rejects.toMatchObject({ status: 404 });
+    await Promise.all([review.openCase(orderId, userId, true), review.openCase(orderId, userId, true)]);
+    const threads = await db.select().from(schema.supportThreads).where(eq(schema.supportThreads.reservationId, id));
+    expect(threads).toHaveLength(1);
+    expect(threads[0]).toMatchObject({ priority: 'urgent', messageCount: 2 });
+    expect(threads[0]?.summary).toContain('USD 35.36');
+    const buyer = new ReservationService(db, toss as never, {} as never, {} as never, {} as never, {} as never);
+    expect(await buyer.getReservationDetail(id, userId)).toMatchObject({
+      walletState: 'checking', walletReview: { supportOpened: true, chargeReported: true },
+    });
+    expect((await buyer.getMyReservations(userId))[0]?.walletState).toBe('checking');
+    const answer = { orderId, paymentKey, currency: 'USD', totalAmount: 35.36, status: 'EXPIRED',
+      method: '해외간편결제', easyPay: { provider: 'ALIPAY' } };
+    toss.queryPaymentByOrderId.mockResolvedValue(answer);
+    toss.queryPayment.mockResolvedValue(answer);
+    await db.update(reservations).set({ walletNextCheckAt: started }).where(eq(reservations.id, id));
+    await review.sweep();
+    expect(await read()).toMatchObject({ status: 'FAILED' });
+    await Promise.all([review.sweep(), review.sweep()]);
+    expect(mail.sendWalletUpdate.mock.calls.map(call => call[3])).toEqual([
+      `wallet-${id}-review_opened`, `wallet-${id}-expired`,
+    ]);
+    expect(await read()).toMatchObject({ walletNotifiedState: 'expired' });
+    expect(await service.endUnconfirmedCheckout({ orderId, userId, keepSelection: false })).toMatchObject({ ended: true });
+    expect((await read()).walletRetryAt).toBeInstanceOf(Date);
+    const newOrder = await db.insert(reservations).values({ userId, showtimeId: reservation.showtimeId,
+      reservationNumber: randomUUID().slice(0, 28), status: 'CONFIRMED', totalAmount: 52000,
+      cancelDeadline: reservation.cancelDeadline }).returning({ id: reservations.id });
+    const admin = new AdminBookingService(db, {} as never, {} as never);
+    expect((await admin.getBookings({ showtimeId: reservation.showtimeId })).stats.walletRecovery)
+      .toMatchObject({ expiredOrders: 1, expiredGroups: 1, retriedGroups: 1, rebookedGroups: 1, delayedOrders: 0 });
+    expect(newOrder[0]?.id).not.toBe(id);
+    expect(await db.select().from(ticketItems).where(eq(ticketItems.reservationId, id))).toHaveLength(0);
+  });
 
   async function issuedDeposit(lostConfirmReply = false) {
     vi.useFakeTimers({ toFake: ['Date'] });

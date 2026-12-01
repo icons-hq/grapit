@@ -54,6 +54,21 @@ test.describe('Admin refund preview blockers', () => {
     });
   });
 
+  test('shows wallet expiry and same-showtime rebooking counts', async ({ page }) => {
+    await page.route('**/api/v1/admin/bookings?**', route => fulfillJson(route, {
+      bookings: [], total: 0,
+      stats: { totalBookings: 10, completedRevenue: 0, cancelRate: 0, walletRecovery: {
+        delayedOrders: 2, expiredGroups: 4, retriedGroups: 3, rebookedGroups: 2,
+        expiredOrders: 6, beforeSdk: 1, sdkDismissed: 1, sdkRejected: 0, branchUnknown: 0,
+      } },
+    }));
+    await page.goto('/admin/bookings');
+    await page.getByText('좌석 등급별 통계와 결제 실패 분석', { exact: true }).click();
+    await expect(page.getByText('해외 지갑 30분 이상 확인 중 2건')).toBeVisible();
+    await expect(page.getByText(/현재 확정 2 \(50%\)/)).toBeVisible();
+    await expect(page.getByText(/기록 없음 4/)).toBeVisible();
+  });
+
   test('shows the server blocker and keeps refund confirm disabled until the override clears it', async ({ page }) => {
     await page.goto('/admin/bookings');
     await page.getByRole('button', { name: /Grabit Fanmeet 예매 상세 보기/ }).click();

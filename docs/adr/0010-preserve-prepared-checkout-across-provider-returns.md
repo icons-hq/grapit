@@ -50,3 +50,21 @@ The 45-second SDK release window cannot handle a Buyer who spends several minute
 - Old merchant-confirmed orders use the same all-MID transaction review and grace period as the worker. Manual status review is scoped to the Buyer and order and does not advance the worker cursor. Empty or failed Alipay lookup remains inconclusive and never permits local cancellation.
 
 Regression coverage includes real PostgreSQL/Valkey close-versus-confirm exclusion, delayed callback refusal, add-on quantity/receipt preservation, owner isolation, concurrent replacement preparation, all four merchant-confirmed UI variants and terminal-order reselection. Production smoke must additionally enter each enabled provider checkout, return without payment approval, and verify the server state and seat release.
+
+## Unattended asynchronous wallet recovery
+
+After an Alipay+ or TrueMoney handoff, the server schedules a status check five minutes later. The existing pending-payment worker also discovers older pending handoffs with no scheduled check. A worker claims short batches in PostgreSQL, queries the wallet MID outside the transaction, and applies the same verified, order-locked reconciliation as the buyer return. With no stored payment key it first attempts exact order lookup; an unsupported MID, a missing result, an incomplete transaction page, and a failed query cannot end the order. An order match supplies a key for a second verified lookup. The buyer can still run the interactive lookup.
+
+After 30 minutes an unresolved order creates one payment-error case in the operations inbox. A buyer reporting a wallet debit upgrades that case and attaches the reservation number, PG order ID, attempted charge and handoff time from the server. Reconciliation continues every 30 minutes. The detail page shows the last successful provider check and the next scheduled check. A browser dismissal, SDK error, or missing branch response is diagnostic evidence only.
+
+If the local payment deadline expires before wallet handoff, the buyer can rebook. The server checks that the failed order has both an empty handoff timestamp and zero payment records when it records the retry.
+
+A verified expiry offers a fresh checkout for the original showtime or a return to the parent ticket for an add-on. Before opening that path, the server marks the expired wallet order as replaced. A new prepare for the same buyer, showtime and purchase scope also marks previously ended wallet orders in its transaction. A late approval and a retry serialize on the old reservation row: an approval that already issued prevents the retry action; after replacement the old charge follows the recoverable full cancellation path. An expired order cannot unlock another tab’s current seats. When an operator has already closed an unissued wallet order, a verified late approval with the matching order, wallet and charge is reversed. The buyer sees the reversal progress alongside the original reservation cancellation. A closed order with no provider result does not generate a refund.
+
+The normal issuance email covers successful seat orders. Verified email addresses also receive tracked wallet case, expiry, add-on approval and unissued-charge reversal updates. An automatic case with no operator activity closes when a definitive result arrives. A reported debit stays with the operator for follow-up.
+
+### Operator checks
+
+Use the booking dashboard to compare wallet expiries, later attempts and currently confirmed bookings in the same buyer/showtime/purchase scope. Filters select the expired cohort; the later order may use another payment method and fall outside the original date range. Browser exit counts describe observed client signals for expired orders. Historical orders have no such signal. A missing callback cannot identify which action the buyer took inside the wallet.
+
+For an unresolved payment without a key, use the PG order ID in the case to check the foreign MID’s transaction and webhook records. Request definitive session expiry or a verified payment key from Toss support. Keep retries blocked while the provider outcome is unknown. Neither elapsed time nor the buyer’s statement alone authorizes issuance, cancellation or a new payment.

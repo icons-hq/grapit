@@ -1,3 +1,4 @@
+import { asyncWalletCheckout } from '../payment/wallet-recovery-state.js';
 import {
   Injectable,
   Inject,
@@ -523,6 +524,15 @@ type AdminBookingDiagnosticRow = {
 };
 
 type BookingStatsRow = {
+  walletExpiredOrders?: number;
+  walletBeforeSdk?: number;
+  walletSdkDismissed?: number;
+  walletSdkRejected?: number;
+  walletBranchUnknown?: number;
+  walletDelayed?: number;
+  walletExpiredGroups?: number;
+  walletRetriedGroups?: number;
+  walletRebookedGroups?: number;
   totalBookings?: number | string | null;
   completedRevenue?: number | string | null;
   soldCount?: number | string | null;
@@ -1033,6 +1043,13 @@ function mapBookingStats(row: BookingStatsRow | undefined): BookingStats {
     soldCount: toInt(row?.soldCount),
     pendingPaymentCount: toInt(row?.pendingPaymentCount),
     paymentProcessingCount: toInt(row?.paymentProcessingCount),
+    ...(row?.walletExpiredGroups != null && { walletRecovery: {
+      expiredOrders: toInt(row.walletExpiredOrders), beforeSdk: toInt(row.walletBeforeSdk),
+      sdkDismissed: toInt(row.walletSdkDismissed), sdkRejected: toInt(row.walletSdkRejected),
+      branchUnknown: toInt(row.walletBranchUnknown),
+      delayedOrders: toInt(row.walletDelayed), expiredGroups: toInt(row.walletExpiredGroups),
+      retriedGroups: toInt(row.walletRetriedGroups), rebookedGroups: toInt(row.walletRebookedGroups),
+    } }),
     failedCount: toInt(row?.failedCount),
     expiredPaymentCount: toInt(row?.expiredPaymentCount),
     abortedPaymentCount: toInt(row?.abortedPaymentCount),
@@ -1417,6 +1434,19 @@ export class AdminBookingService {
     db: AdminReadDb,
     whereClause: SQL | undefined,
   ): Promise<BookingStatsRow | undefined> {
+    // Count one buyer/showtime/ticket-specific purchase per cohort. A run of
+    // expired orders followed by one successful retry counts as one recovery.
+    const expiredWallet = sql`${asyncWalletCheckout} and ${payments.status} = 'EXPIRED'
+      and ${reservations.status} = 'FAILED'`;
+    const countExit = (outcome: string) =>
+      countDistinctReservationsWhereSql(sql`${expiredWallet} and ${reservations.walletClientExit} = ${outcome}`);
+    const laterBooking = sql`select 1 from reservations newer where newer.user_id = ${reservations.userId}
+      and newer.showtime_id = ${reservations.showtimeId}
+      and newer.addon_ticket_item_id is not distinct from ${reservations.addonTicketItemId}
+      and newer.created_at > coalesce(${reservationPaymentFailureDiagnostics.recordedAt}, ${reservations.updatedAt})`;
+    const countWalletGroups = (condition: SQL) => sql<number>`count(distinct
+      (${reservations.userId}, ${reservations.showtimeId}, ${reservations.addonTicketItemId}))
+      filter (where ${expiredWallet} and ${condition})::int`;
     const [statsRow] = await db
       .select({
         totalBookings: sql<number>`count(distinct ${reservations.id})::int`,
@@ -1425,6 +1455,15 @@ export class AdminBookingService {
         pendingPaymentCount: countDistinctReservationsWhereSql(funnelStatusEqualsSql('PAYMENT_PENDING')),
         paymentProcessingCount: countDistinctReservationsWhereSql(funnelStatusEqualsSql('PAYMENT_PROCESSING')),
         failedCount: countDistinctReservationsWhereSql(funnelStatusEqualsSql('PAYMENT_FAILED')),
+        walletExpiredOrders: countDistinctReservationsWhereSql(expiredWallet),
+        walletBeforeSdk: countExit('before_sdk_request'), walletSdkDismissed: countExit('sdk_dismissed'),
+        walletSdkRejected: countExit('sdk_rejected'), walletBranchUnknown: countExit('handoff_reply_unknown'),
+        walletDelayed: countDistinctReservationsWhereSql(sql`${asyncWalletCheckout}
+          and ${reservations.status} = 'PENDING_PAYMENT' and ${reservations.checkoutStartedAt} <= now() - interval '30 minutes'
+          and (${payments.status} is null or ${payments.status} in ('READY','IN_PROGRESS'))`),
+        walletExpiredGroups: countWalletGroups(sql`true`),
+        walletRetriedGroups: countWalletGroups(sql`exists (${laterBooking})`),
+        walletRebookedGroups: countWalletGroups(sql`exists (${laterBooking} and newer.status = 'CONFIRMED')`),
         expiredPaymentCount: countDistinctReservationsWhereSql(expiredPaymentFailureConditionSql()),
         abortedPaymentCount: countDistinctReservationsWhereSql(abortedPaymentFailureConditionSql()),
         localDeadlineExpiredCount: countDistinctReservationsWhereSql(paymentFailureBucketEqualsSql('local_deadline_expired')),

@@ -1,3 +1,5 @@
+import { WalletRecoveryService } from './wallet-recovery.service.js';
+import { EmailModule } from '../auth/email/email.module.js';
 import { Module } from '@nestjs/common';
 import { BookingModule } from '../booking/booking.module.js';
 import { CancellationModule } from '../cancellation/cancellation.module.js';
@@ -16,19 +18,21 @@ import { AbandonedPaymentHandoffService } from './abandoned-payment-handoff.serv
   // QueueModule provides the QueueService of the AdmissionGuard on the provider
   // handoff; imported explicitly like BookingModule does for its guard.
   // FeatureFlagsModule backs the Sitewide Booking Gate on the handoff.
-  imports: [BookingModule, TicketModule, CancellationModule, QueueModule, FeatureFlagsModule, TossPaymentsModule],
+  imports: [EmailModule, BookingModule, TicketModule, CancellationModule, QueueModule, FeatureFlagsModule, TossPaymentsModule],
   controllers: [PaymentController, PaymentWebhookController],
   providers: [
     PaymentService,
     TossWebhookGuard,
     ProviderChargeQuoteService,
     AbandonedPaymentHandoffService,
+    WalletRecoveryService,
   ],
   exports: [
     TossPaymentsModule,
     PaymentService,
     ProviderChargeQuoteService,
     AbandonedPaymentHandoffService,
+    WalletRecoveryService,
   ],
 })
 export class PaymentModule {}

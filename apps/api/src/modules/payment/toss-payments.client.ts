@@ -470,7 +470,7 @@ export class TossPaymentsClient {
   /** Some widget MIDs do not support order lookup. An error is never non-payment evidence. */
   async queryPaymentByOrderId(orderId: string, options: TossPaymentRequestOptions = {}): Promise<TossPaymentResponse> {
     const response = await fetch(`${this.baseUrl}/payments/orders/${encodeURIComponent(orderId)}`, {
-      method: 'GET', signal: AbortSignal.timeout(TOSS_QUERY_TIMEOUT_MS),
+      method: 'GET', signal: AbortSignal.timeout(Math.min(TOSS_QUERY_TIMEOUT_MS, options.timeoutMs ?? TOSS_QUERY_TIMEOUT_MS)),
       headers: { Authorization: this.getAuthHeader(options.secretKeyScope) },
     });
     const data: unknown = await response.json();

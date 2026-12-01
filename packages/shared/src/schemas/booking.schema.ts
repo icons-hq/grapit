@@ -533,6 +533,12 @@ export const bookingStatsSchema = z.object({
   pendingPaymentCount: z.number().int().min(0),
   paymentProcessingCount: z.number().int().min(0),
   failedCount: z.number().int().min(0),
+  walletRecovery: z.object({
+    expiredOrders: z.number().int().nonnegative(), beforeSdk: z.number().int().nonnegative(),
+    sdkDismissed: z.number().int().nonnegative(), sdkRejected: z.number().int().nonnegative(), branchUnknown: z.number().int().nonnegative(),
+    delayedOrders: z.number().int().nonnegative(), expiredGroups: z.number().int().nonnegative(),
+    retriedGroups: z.number().int().nonnegative(), rebookedGroups: z.number().int().nonnegative(),
+  }).optional(),
   expiredPaymentCount: z.number().int().min(0),
   abortedPaymentCount: z.number().int().min(0),
   localDeadlineExpiredCount: z.number().int().min(0),
@@ -571,6 +577,7 @@ export const adminBookingTierStatsSchema = z.object({
 });
 
 export const reservationListItemSchema = z.object({
+  walletState: z.enum(['checking', 'finalizing', 'paid', 'expired', 'ended', 'refund_pending', 'refunded']).nullish(),
   id: z.string().uuid('유효한 reservation ID가 필요합니다'),
   reservationNumber: z.string().min(1, '예매 번호가 필요합니다'),
   status: z.enum(['PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED', 'FAILED']),
@@ -587,6 +594,10 @@ export const reservationListItemSchema = z.object({
 });
 
 export const reservationDetailSchema = reservationListItemSchema.extend({
+  walletReview: z.object({
+    checkedAt: z.string().datetime().nullable(), nextCheckAt: z.string().datetime().nullable(),
+    supportOpened: z.boolean(), chargeReported: z.boolean(),
+  }).optional(),
   addonTicketItemId: z.string().uuid().optional(),
   addonParentReservationId: z.string().uuid().optional(),
   ticketRefundAmount: z.number().int().nonnegative().nullable().optional(),

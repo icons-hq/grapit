@@ -4,6 +4,7 @@ import { paymentMethodSchema } from '@grabit/shared';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import { FeatureFlagsService } from '../feature-flags/feature-flags.service.js';
 import { AdmissionGuard } from '../queue/guards/admission.guard.js';
+import { WalletRecoveryService } from './wallet-recovery.service.js';
 import { PaymentService } from './payment.service.js';
 
 const paymentBranchRequestSchema = z.object({
@@ -18,6 +19,10 @@ type PaymentBranchRequestDto = z.infer<typeof paymentBranchRequestSchema>;
 
 const paymentBranchReleaseSchema = z.object({
   orderId: z.string().min(1, '주문 ID가 필요합니다'),
+});
+
+const handoffReleaseSchema = paymentBranchReleaseSchema.extend({
+  clientExit: z.enum(['handoff_reply_unknown','before_sdk_request','sdk_dismissed','sdk_rejected']).optional(),
 });
 
 type PaymentBranchReleaseDto = z.infer<typeof paymentBranchReleaseSchema>;
@@ -48,6 +53,7 @@ export class PaymentController {
   constructor(
     private readonly paymentService: PaymentService,
     private readonly featureFlags: FeatureFlagsService,
+    private readonly walletRecovery: WalletRecoveryService,
   ) {}
 
   /**
@@ -97,12 +103,12 @@ export class PaymentController {
   @Post('branch/release')
   @HttpCode(200)
   releaseTossPaymentHandoff(
-    @Body(new ZodValidationPipe(paymentBranchReleaseSchema))
-    body: PaymentBranchReleaseDto,
+    @Body(new ZodValidationPipe(handoffReleaseSchema))
+    body: z.infer<typeof handoffReleaseSchema>,
     @Request() req: { user: { id: string } },
   ) {
     return this.paymentService.releaseTossPaymentHandoff({
-      orderId: body.orderId,
+      ...body,
       userId: req.user.id,
     });
   }
@@ -126,6 +132,15 @@ export class PaymentController {
     @Request() req: { user: { id: string } },
   ) {
     return this.paymentService.checkPaymentStatus({ orderId: body.orderId, userId: req.user.id });
+  }
+
+  @Post('wallet/charge-report')
+  @HttpCode(200)
+  reportWalletCharge(
+    @Body(new ZodValidationPipe(paymentBranchReleaseSchema)) body: PaymentBranchReleaseDto,
+    @Request() req: { user: { id: string } },
+  ) {
+    return this.walletRecovery.openCase(body.orderId, req.user.id, true);
   }
 
   @Post('virtual-account/close')

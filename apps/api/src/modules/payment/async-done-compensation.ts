@@ -18,6 +18,8 @@ export type AsyncDoneCompensationKind =
   | 'amount_mismatch'
   | 'unsupported_provider'
   | 'payment_method_not_allowed'
+  | 'cancelled_checkout'
+  | 'checkout_restarted'
   | 'duplicate_payment_key';
 export type AsyncDoneCompensationState =
   | 'pending'
@@ -108,6 +110,8 @@ export function isConfirmCompensationClaimOwned(providerMetadata: unknown): bool
 
 export const ASYNC_DONE_SEAT_FAILURE_CANCEL_REASON = '판매 불가능 좌석으로 인한 자동 취소';
 export const ASYNC_DONE_COMPENSATION_REASONS: Record<AsyncDoneCompensationKind, string> = {
+  cancelled_checkout: '미발권 예매 취소 후 도착한 결제 승인 전액 취소',
+  checkout_restarted: '재예매 시작 후 도착한 이전 결제 승인 전액 취소',
   seat_conflict: ASYNC_DONE_SEAT_FAILURE_CANCEL_REASON,
   ticket_limit: '예매 매수 제한 초과로 인한 자동 취소',
   amount_mismatch: '결제 금액 불일치로 인한 자동 취소',
@@ -116,6 +120,8 @@ export const ASYNC_DONE_COMPENSATION_REASONS: Record<AsyncDoneCompensationKind, 
   duplicate_payment_key: '중복 결제로 인한 자동 취소',
 };
 export const ASYNC_DONE_COMPENSATION_DIAGNOSTIC_CODES: Record<AsyncDoneCompensationKind, string> = {
+  cancelled_checkout: 'ASYNC_DONE_CANCELLED_CHECKOUT_REVERSED',
+  checkout_restarted: 'ASYNC_DONE_CHECKOUT_RESTARTED_CANCELLED',
   seat_conflict: 'ASYNC_DONE_SEAT_UNAVAILABLE_CANCELLED',
   ticket_limit: 'ASYNC_DONE_TICKET_LIMIT_CANCELLED',
   amount_mismatch: 'ASYNC_DONE_AMOUNT_MISMATCH_CANCELLED',
