@@ -15,8 +15,11 @@ export function financeMoney(amount: number | null, currency: string | null = 'K
 export function financeTime(value: string) { return `${formatAdminKstDateTime(value).replace('T', ' ')} KST`; }
 const currencyName = (currency: string | null) => currency === 'KRW' ? '원화' : currency === 'USD' ? '미국 달러' : '결제 통화 확인 필요';
 const card = 'min-w-0 rounded-xl border bg-card p-4 sm:p-5';
+const bookingParts = [
+  ['activeTicketPriceKrw', labels.ticketPrice], ['activeAddonKrw', labels.addonPrice], ['activeBookingFeeKrw', labels.bookingFee],
+] as const;
 const breakdown = [
-  ['remainingTicketKrw', labels.active], ['pendingRefundKrw', labels.pending],
+  ['pendingRefundKrw', labels.pending],
   ['retainedCancellationFeeKrw', labels.cancelFee], ['retainedServiceFeeKrw', labels.serviceFee],
   ['pendingExcludedKrw', labels.pendingExcluded], ['expiredTicketKrw', labels.expired],
   ['compositionDifferenceKrw', labels.difference],
@@ -29,7 +32,9 @@ function matches(row: FinancePaymentRow, filter: string) {
   if (filter.startsWith('currency:')) return (row.chargeCurrency ?? 'unknown') === filter.slice(9);
   if (filter === 'net') return row.sales.orderKrw.paid !== 0 || row.sales.orderKrw.refunded !== 0;
   if (filter === 'paid' || filter === 'refunded' || filter === 'opening' || filter === 'closing') return row.sales.orderKrw[filter] !== 0;
-  return breakdown.some(([key]) => key === filter && row[key] !== 0);
+  if (filter === 'remainingTicketKrw') return row.remainingTicketKrw !== 0;
+  if (filter === 'expectedSettlementKrw') return row.sales.orderKrw.closing !== 0 || row.pendingRefundKrw !== 0;
+  return bookingParts.some(([key]) => key === filter && row[key] !== 0) || breakdown.some(([key]) => key === filter && row[key] !== 0);
 }
 
 function Metric({ label, amount, onClick, primary = false }: { label: string; amount: number | null; onClick: () => void; primary?: boolean }) {
@@ -42,7 +47,7 @@ function Metric({ label, amount, onClick, primary = false }: { label: string; am
 export function SettlementSalesReport({ ledger }: { ledger: FinanceLedger }) {
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(0);
-  const [showComposition, setShowComposition] = useState(false);
+  const [showComposition, setShowComposition] = useState(true);
   const ordersHeading = useRef<HTMLElement>(null);
   const activity = ledger.query.dateBasis === 'activity';
   const netLabel = activity ? labels.change : labels.net;
@@ -57,7 +62,8 @@ export function SettlementSalesReport({ ledger }: { ledger: FinanceLedger }) {
   };
   const options = [['all', '전체 주문'], ['warnings', '금액 확인 필요'], ['paid', labels.paid], ['refunded', labels.refunded],
     ['net', netLabel], ...(activity ? [['opening', labels.opening], ['closing', labels.closing]] : []),
-    ...breakdown, ...ledger.sales.byCurrency.map((group) => [`currency:${group.currency ?? 'unknown'}`, currencyName(group.currency)])];
+    ['expectedSettlementKrw', labels.expected], ['remainingTicketKrw', labels.active], ...bookingParts, ...breakdown,
+    ...ledger.sales.byCurrency.map((group) => [`currency:${group.currency ?? 'unknown'}`, currencyName(group.currency)])];
   return <>
     <section aria-label="판매 요약" className={card} data-testid="settlement-summary">
       <SettlementHeading title="판매 요약" help={activity ? '한국 시간으로 해당 기간에 승인된 결제와 완료된 환불을 각각 셉니다. 이전에 결제한 주문의 환불도 환불 완료일에 반영합니다.' : '판매 시작부터 기준 시각까지 승인된 결제에서 완료된 환불을 뺍니다. 달러 결제도 주문 당시 기록한 원화 금액으로 포함합니다.'} />
@@ -71,14 +77,36 @@ export function SettlementSalesReport({ ledger }: { ledger: FinanceLedger }) {
         <button className="underline underline-offset-4" onClick={() => choose('opening', true)}>{labels.opening} {financeMoney(sales.opening)}</button>
         <span>+ 기간 중 증감 =</span><button className="font-semibold underline underline-offset-4" onClick={() => choose('closing', true)}>{labels.closing} {financeMoney(sales.closing)}</button>
       </div>}
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-sm"><button type="button" className="font-medium underline underline-offset-4" onClick={() => choose('pendingRefundKrw', true)}>{labels.pending} {financeMoney(ledger.summary.pendingRefundKrw)}</button><span className="text-muted-foreground">완료되면 차감됩니다.</span></div>
+      <section aria-label={labels.expected} className="mt-3 grid gap-2 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
+          <div className="flex items-center gap-1"><h3 className="font-semibold">{labels.expected}</h3>
+            <SettlementHelp label={labels.expected}>처리 중인 환불이 모두 요청액대로 완료될 때 남는 금액입니다. 이미 끝난 환불은 한 번 반영했고, 토스 수수료는 차감 전입니다. 실제 결제 통화별 금액은 저장된 승인·취소 기록을 사용합니다.</SettlementHelp></div>
+          <button type="button" aria-label={`${labels.expected} ${financeMoney(ledger.summary.expectedSettlementKrw)} 주문 보기`}
+            onClick={() => choose('expectedSettlementKrw', true)} className="text-left text-2xl font-bold tabular-nums text-primary hover:underline sm:text-3xl">{financeMoney(ledger.summary.expectedSettlementKrw)}</button>
+        </div>
+        <p className="text-sm font-medium">처리 중인 환불까지 반영 · 토스 수수료 차감 전</p>
+        <p className="text-sm text-muted-foreground">{activity ? labels.closing : labels.net} {financeMoney(sales.closing)} − <button type="button" className="underline underline-offset-4" onClick={() => choose('pendingRefundKrw', true)}>{labels.pending} {financeMoney(ledger.summary.pendingRefundKrw)}</button></p>
+        {ledger.sales.byCurrency.length > 0 && <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-sm"><span className="text-muted-foreground">토스 결제 통화별 예상 금액 · 승인·취소 기록 기준</span>
+          {ledger.sales.byCurrency.map((group) => <span className="tabular-nums" key={group.currency ?? 'unknown'}>{currencyName(group.currency)} <strong>{financeMoney(group.expectedSettlementMinor, group.currency)}</strong></span>)}</div>}
+      </section>
       <div className="mt-3 flex items-center gap-1 border-t pt-2">
         <button type="button" aria-expanded={showComposition} onClick={() => setShowComposition(!showComposition)} className="py-1 text-sm font-semibold">
-          <span aria-hidden="true">{showComposition ? '▾ ' : '▸ '}</span>금액 구성 보기</button>
-        <SettlementHelp label="금액 구성">기준 시각에 남은 금액을 유효한 티켓·추가상품, 환불 처리 중인 주문, 취소 수수료와 예매 수수료로 나눠 봅니다. 유효 티켓에 예매 수수료가 포함됩니다.</SettlementHelp></div>
-      {showComposition && <dl className="mt-2 grid gap-1">{breakdown.filter(([key]) => !['compositionDifferenceKrw', 'pendingExcludedKrw', 'expiredTicketKrw'].includes(key) || ledger.rows.some((row) => row[key] !== 0)).map(([key, label]) =>
+          <span aria-hidden="true">{showComposition ? '▾ ' : '▸ '}</span>{showComposition ? '금액 구성 접기' : '금액 구성 보기'}</button>
+        <SettlementHelp label="금액 구성">유지 중인 예매에는 티켓값, 함께 또는 나중에 구매한 애드온값, 해당 예매의 예매 수수료가 들어갑니다. 금액을 누르면 해당 주문을 볼 수 있습니다.</SettlementHelp></div>
+      {showComposition && <div>
+        <p className="mb-3 text-sm text-muted-foreground">아래 금액은 위의 ‘{activity ? labels.closing : labels.net}’에 이미 포함되어 있습니다.</p>
+        <div className="rounded-lg bg-muted/40 px-3 py-2 text-sm">
+          <button type="button" onClick={() => choose('remainingTicketKrw', true)}
+            className="flex w-full items-baseline justify-between gap-3 py-1 text-left font-semibold"><span>{labels.active}</span>
+            <span className="tabular-nums underline underline-offset-4">{financeMoney(ledger.summary.remainingTicketKrw)}</span></button>
+            <dl aria-label="유지 중인 예매 금액 세부 내역" className="mt-1 ml-2 grid gap-1 border-l pl-3">{bookingParts.map(([key, label]) =>
+              <div key={key} className="flex items-baseline justify-between gap-3"><dt className="text-muted-foreground">{label}</dt>
+                <dd><button type="button" aria-label={`${label} ${financeMoney(ledger.summary[key])} 주문 보기`} onClick={() => choose(key, true)}
+                  className="py-0.5 tabular-nums underline underline-offset-4">{financeMoney(ledger.summary[key])}</button></dd></div>)}</dl>
+        </div>
+        <dl className="mt-2 grid gap-1 px-3">{breakdown.filter(([key]) => !['compositionDifferenceKrw', 'pendingExcludedKrw', 'expiredTicketKrw'].includes(key) || ledger.rows.some((row) => row[key] !== 0)).map(([key, label]) =>
           <div className="flex items-baseline justify-between gap-3 text-sm" key={key}><dt>{label}</dt><dd><button className="underline underline-offset-4" onClick={() => choose(key, true)}>{financeMoney(key === 'compositionDifferenceKrw' ? ledger.sales[key] : ledger.summary[key])}</button></dd></div>)}</dl>
-      }
+      </div>}
       {ledger.summary.unknownPaymentCount > 0 && <button className="mt-3 rounded-md border px-3 py-2 text-sm font-semibold" onClick={() => choose('warnings', true)}>금액 확인 필요 {ledger.summary.unknownPaymentCount}건 보기</button>}
     </section>
 
@@ -89,7 +117,8 @@ export function SettlementSalesReport({ ledger }: { ledger: FinanceLedger }) {
           <span className="mt-2 grid grid-cols-1 gap-1 text-sm sm:grid-cols-3">{(['paid', 'refunded', 'net'] as const).map((key) => <span key={key}>{key === 'net' ? netLabel : labels[key]} <strong className="tabular-nums">{financeMoney(group.chargedMinor[key], group.currency)}</strong></span>)}</span>
         </summary>
         <div className="mt-3 border-t pt-3 text-sm"><p className="font-medium">이 주문들의 원화 기준 금액</p><p className="mt-1">{labels.paid} {financeMoney(group.orderKrw.paid)} − {labels.refunded} {financeMoney(group.orderKrw.refunded)} = {netLabel} {financeMoney(group.orderKrw.net)}</p>
-          <p className="mt-2">{labels.pending} · {financeMoney(ledger.currencies.find((total) => total.currency === group.currency)?.pendingCancelMinor ?? null, group.currency)}</p>
+          <p className="mt-2">{activity ? labels.closing : labels.net} {financeMoney(group.chargedMinor.closing, group.currency)} − {labels.pending} {financeMoney(group.pendingCancelMinor, group.currency)}
+            {' = '}<strong>{labels.expected} {financeMoney(group.expectedSettlementMinor, group.currency)}</strong> · 토스 수수료 차감 전</p>
           {activity && <p>{labels.opening} {financeMoney(group.chargedMinor.opening, group.currency)} · {labels.closing} {financeMoney(group.chargedMinor.closing, group.currency)}</p>}
           <button className="mt-2 underline underline-offset-4" onClick={() => choose(`currency:${group.currency ?? 'unknown'}`, true)}>해당 주문 보기</button></div>
       </details>)}{!ledger.sales.byCurrency.length && <p className="text-sm text-muted-foreground">결제 기록이 없습니다.</p>}</div>
@@ -106,6 +135,8 @@ export function SettlementSalesReport({ ledger }: { ledger: FinanceLedger }) {
           <p>{labels.paid} {financeMoney(row.sales.orderKrw.paid)} − {labels.refunded} {financeMoney(row.sales.orderKrw.refunded)} = {financeMoney(row.sales.orderKrw.net)}</p>
           <p>{currencyName(row.chargeCurrency)} · {labels.paid} {financeMoney(row.sales.chargedMinor.paid, row.chargeCurrency)} · {labels.refunded} {financeMoney(row.sales.chargedMinor.refunded, row.chargeCurrency)}</p>
           <p>{labels.pending} {financeMoney(row.pendingRefundKrw)} · {labels.active} {financeMoney(row.remainingTicketKrw)}</p>
+          <p className="border-l pl-3 text-muted-foreground">{bookingParts.map(([key, label]) => `${label} ${financeMoney(row[key])}`).join(' · ')}</p>
+          <p>{labels.expected} {financeMoney(row.expectedSettlementKrw)} · {currencyName(row.chargeCurrency)} {financeMoney(row.expectedSettlementMinor, row.chargeCurrency)} · 토스 수수료 차감 전</p>
           <p>{labels.cancelFee} {financeMoney(row.retainedCancellationFeeKrw)} · {labels.serviceFee} {financeMoney(row.retainedServiceFeeKrw)}</p>
           {row.pendingExcludedKrw !== 0 && <p>{labels.pendingExcluded} {financeMoney(row.pendingExcludedKrw)}</p>}
           {row.expiredTicketKrw !== 0 && <p>{labels.expired} {financeMoney(row.expiredTicketKrw)}</p>}

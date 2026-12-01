@@ -11,18 +11,19 @@ const finance = { id: 'finance', role: 'admin', adminCapabilityBundle: 'finance'
 const query: FinanceLedger['query'] = { eventId: '12345678-1234-4000-8000-123456789012', showtimeId: '12345678-1234-4000-8000-123456789013',
   dateFrom: '2026-09-01', dateTo: '2026-09-01', dateBasis: 'event_total', asOf: '2026-09-04T00:00:00Z', providerDateBasis: 'paidOutDate', includeProvider: 'false' };
 const summary = { paymentCount: 1, unknownPaymentCount: 0, originalOrderKrw: 104000, confirmedPaymentKrw: 104000, confirmedRefundKrw: 45000, pendingRefundKrw: 0,
-  remainingTicketKrw: 52000, pendingExcludedKrw: 0, expiredTicketKrw: 0, retainedCancellationFeeKrw: 5000, retainedServiceFeeKrw: 2000, periodApprovedKrw: 104000, periodRefundKrw: 0 };
+  remainingTicketKrw: 52000, activeTicketPriceKrw: 40000, activeAddonKrw: 10000, activeBookingFeeKrw: 2000, expectedSettlementKrw: 59000,
+  pendingExcludedKrw: 0, expiredTicketKrw: 0, retainedCancellationFeeKrw: 5000, retainedServiceFeeKrw: 2000, periodApprovedKrw: 104000, periodRefundKrw: 0 };
 const orderKrw = { opening: 0, paid: 104000, refunded: 45000, net: 59000, closing: 59000 };
 const chargedMinor = { opening: 0, paid: 8000, refunded: 3461, net: 4539, closing: 4539 };
 const sales = { asOf: query.asOf, orderKrw, compositionDifferenceKrw: 0,
-  byCurrency: [{ currency: 'USD', paymentCount: 1, orderKrw, chargedMinor }] };
+  byCurrency: [{ currency: 'USD', paymentCount: 1, orderKrw, chargedMinor, pendingCancelMinor: 0, expectedSettlementMinor: 4539 }] };
 const ledger: FinanceLedger = { query, generatedAt: '2026-09-04T00:00:01Z', performanceTitle: '정산 검증 공연', timezone: 'Asia/Seoul',
   summary, sales, exportVersions: { sales: 'a'.repeat(64), provider: 'b'.repeat(64) }, currencies: [{ currency: 'USD', exponent: 2, chargeMinor: 8000, confirmedCancelMinor: 3461, pendingCancelMinor: 0, balanceMinor: 4539, unknownPaymentCount: 0 }],
   rows: [{ ...summary, paymentId: 'payment-1', reservationNumber: 'BK-001', orderId: 'order-1',
     showtimeId: query.showtimeId!, showtimeAt: query.asOf, paidAt: query.asOf, cancelledAt: null, storedPaymentAmount: 104000,
     storedPaymentCurrency: 'KRW', provider: 'PAYPAL', method: 'FOREIGN_EASY_PAY', chargeCurrency: 'USD', chargeMinor: 8000,
     confirmedCancelMinor: 3461, pendingCancelMinor: 0, balanceMinor: 4539, tickets: [], warnings: [], sales: { orderKrw, chargedMinor },
-    compositionDifferenceKrw: 0 }], provider: { status: 'not_queried', observedAt: null, dateBasis: 'paidOutDate', rows: [], scopes: [] }, bankEvidence: 'unverified', closingStatus: 'not_closed', warnings: [] };
+    compositionDifferenceKrw: 0, expectedSettlementMinor: 4539 }], provider: { status: 'not_queried', observedAt: null, dateBasis: 'paidOutDate', rows: [], scopes: [] }, bankEvidence: 'unverified', closingStatus: 'not_closed', warnings: [] };
 function setup(props: Partial<React.ComponentProps<typeof SettlementDashboard>> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}><SettlementDashboard user={finance} data={ledger} {...props} /></QueryClientProvider>);
@@ -47,7 +48,7 @@ describe('Finance ledger dashboard', () => {
   it('offers keyboard-accessible explanations for each report section', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     setup();
-    for (const title of ['판매·정산', '조회 조건', '결제사 조회 기간', '판매 요약', '금액 구성', '실제 결제 통화별 내역', '주문 내역', '결제사 지급 내역', 'CSV 내려받기']) {
+    for (const title of ['판매·정산', '조회 조건', '결제사 조회 기간', '판매 요약', '금액 구성', '실제 결제 통화별 내역', '주문 내역', '정산 예상 금액', '결제사 지급 내역', 'CSV 내려받기']) {
       expect(screen.getByRole('button', { name: title + ' 도움말' })).toBeInTheDocument();
     }
     const help = screen.getByRole('button', { name: '판매 요약 도움말' });
@@ -66,6 +67,19 @@ describe('Finance ledger dashboard', () => {
     setup({ data: { ...ledger, provider: { ...ledger.provider, status: 'failed', observedAt: ledger.generatedAt } } });
     expect(screen.getByText(/결제사 자료 조회 실패 · 지급액 확인이 필요/)).toBeInTheDocument();
   });
+  it.each(['event_total', 'activity'] as const)('opens the booking breakdown by default and links it to the correct balance for %s', async (dateBasis) => {
+    setup({ data: { ...ledger, query: { ...query, dateBasis } } });
+    const scope = within(screen.getByRole('region', { name: '판매 요약' }));
+    expect(scope.getByText(dateBasis === 'activity' ? /위의 ‘기간 종료 금액’에 이미 포함/ : /위의 ‘환불 후 금액’에 이미 포함/)).toBeVisible();
+    expect(scope.getByRole('button', { name: /유지 중인 예매 금액.*52,000원/ })).toBeVisible();
+    expect(scope.getByRole('button', { name: '티켓값 40,000원 주문 보기' })).toBeVisible();
+    expect(scope.getByRole('button', { name: '예매 수수료 2,000원 주문 보기' })).toBeVisible();
+    const estimate = within(scope.getByRole('region', { name: '정산 예상 금액' }));
+    expect(estimate.getByText('처리 중인 환불까지 반영 · 토스 수수료 차감 전')).toBeVisible();
+    expect(estimate.getByText('$45.39')).toBeVisible();
+    await userEvent.click(scope.getByRole('button', { name: '애드온값 10,000원 주문 보기' }));
+    expect(screen.getByRole('combobox', { name: '표시할 주문' })).toHaveValue('activeAddonKrw');
+  });
   it('does not query automatically before the finance operator applies a scope', () => {
     const api = vi.spyOn(apiClient, 'get');
     setup({ data: undefined, requiredFilters: query });
@@ -77,7 +91,7 @@ describe('Finance ledger dashboard', () => {
     const api = vi.spyOn(apiClient, 'get').mockResolvedValue(ledger);
     setup({ data: undefined, requiredFilters: query });
     await userEvent.click(screen.getByRole('button', { name: '결제사 지급 내역까지 조회' }));
-    await within(await screen.findByTestId('settlement-summary')).findByText('59,000원');
+    await screen.findByRole('region', { name: '정산 예상 금액' });
     const url = new URL(api.mock.calls[0]![0], 'https://example.test');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ eventId: query.eventId, showtimeId: query.showtimeId, dateFrom: '2026-09-01', dateTo: '2026-09-01', dateBasis: 'event_total', asOf: '2026-09-04T09:00:00+09:00', providerDateBasis: 'paidOutDate', includeProvider: 'true' });
   });
@@ -88,7 +102,7 @@ describe('Finance ledger dashboard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('금액은 확인되지 않았습니다');
     expect(screen.queryByText('0원')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '판매 조회' }));
-    expect(await within(await screen.findByTestId('settlement-summary')).findByText('59,000원')).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: '정산 예상 금액' })).toBeInTheDocument();
   });
 
   it('explains the provider date limit before making an oversized request', async () => {

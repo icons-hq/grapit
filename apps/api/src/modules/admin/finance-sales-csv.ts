@@ -30,8 +30,12 @@ export function salesCsvRows(ledger: FinanceLedger, dataset: FinanceLedgerExport
         '구매 종류': row.addonTicketItemId ? '추가상품 별도 결제' : '티켓 주문', '연결 티켓 ID': row.addonTicketItemId,
         [`${labels.order}(원)`]: row.originalOrderKrw, [`${labels.paid}(원)`]: orderKrw.paid,
         [`${labels.refunded}(원)`]: orderKrw.refunded, [`${net}(원)`]: orderKrw.net,
+        [`${labels.expected}(원·토스 수수료 차감 전)`]: row.expectedSettlementKrw,
         ...(activity ? { [`${labels.opening}(원)`]: orderKrw.opening, [`${labels.closing}(원)`]: orderKrw.closing } : {}),
         [`${labels.pending}(원)`]: row.pendingRefundKrw, [`${labels.active}(원)`]: row.remainingTicketKrw,
+        [`유지 중인 예매 중 ${labels.ticketPrice}(원)`]: row.activeTicketPriceKrw,
+        [`유지 중인 예매 중 ${labels.addonPrice}(원)`]: row.activeAddonKrw,
+        [`유지 중인 예매 중 ${labels.bookingFee}(원)`]: row.activeBookingFeeKrw,
         [`${labels.pendingExcluded}(원)`]: row.pendingExcludedKrw, [`${labels.expired}(원)`]: row.expiredTicketKrw,
         [`${labels.cancelFee}(원)`]: row.retainedCancellationFeeKrw, [`${labels.serviceFee}(원)`]: row.retainedServiceFeeKrw,
         [`${labels.difference}(원)`]: row.compositionDifferenceKrw, '결제 통화': row.chargeCurrency ?? '확인 필요',
@@ -41,6 +45,7 @@ export function salesCsvRows(ledger: FinanceLedger, dataset: FinanceLedgerExport
         ...(activity ? { [`${labels.opening}(결제 통화)`]: major(chargedMinor.opening, row.chargeCurrency),
           [`${labels.closing}(결제 통화)`]: major(chargedMinor.closing, row.chargeCurrency) } : {}),
         [`${labels.pending}(결제 통화)`]: major(row.pendingCancelMinor, row.chargeCurrency),
+        [`${labels.expected}(결제 통화·토스 수수료 차감 전)`]: major(row.expectedSettlementMinor, row.chargeCurrency),
         '확인 사항': row.warnings.join(' / '),
       };
     });
