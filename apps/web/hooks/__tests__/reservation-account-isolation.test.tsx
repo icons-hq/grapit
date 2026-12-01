@@ -37,6 +37,26 @@ describe('Buyer reservation cache isolation', () => {
     unmount(); client.clear();
   });
 
+  it.each(['completed', 'failed'])('refreshes a missing add-on receipt until it is %s', async (status) => {
+    vi.useFakeTimers();
+    focusManager.setFocused(true);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const ticket = { status: 'CANCELLED', refundTimeline: { currentState: 'COMPLETED' } };
+    const pending = { ...ticket, addonRefundReceipts: [{ status: null }] };
+    const finished = { ...ticket, addonRefundReceipts: [{ status }] };
+    client.setQueryData(['reservations', 'order-a', 'buyer-a', 'ko'], pending);
+    get.mockResolvedValue(finished);
+    const { result, unmount } = renderHook(() => useReservationDetail('order-a'), { wrapper });
+    expect(result.current.data).toEqual(pending);
+    expect(get).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(10001));
+    expect(result.current.data).toEqual(finished);
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(get).toHaveBeenCalledTimes(1);
+    unmount(); client.clear();
+  });
+
   it('does not refetch an obsolete refund quote after the full cancellation succeeds', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;

@@ -854,6 +854,7 @@
       "cancellationFee": "取消手续费",
       "serviceFeeRefund": "服务费退款",
       "refundTimingNotice": "退款到账速度可能因付款方式和发卡机构而异。",
+      "cardRefundTimingNotice": "银行卡款项已请款后取消或仅取消部分金额时，退款通常需要 3 至 4 个工作日才会显示在信用卡账单或借记卡关联账户中。",
       "delayedReopenNotice": "已取消座位可能不会立即重新开放，稍后可能重新销售。",
       "releaseWindow": "已取消座位可能在 {min} 到 {max} 分钟之间随机重新开放。",
       "close": "关闭",

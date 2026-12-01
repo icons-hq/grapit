@@ -854,6 +854,7 @@
       "cancellationFee": "취소수수료",
       "serviceFeeRefund": "서비스수수료 환불",
       "refundTimingNotice": "환불 반영 속도는 결제수단과 카드사 처리 시간에 따라 달라질 수 있습니다.",
+      "cardRefundTimingNotice": "매입 후 취소나 부분 취소는 카드 명세서나 체크카드 연결 계좌에 반영되기까지 보통 3~4영업일이 걸립니다.",
       "delayedReopenNotice": "취소된 좌석은 즉시 재오픈되지 않을 수 있으며, 잠시 후 다시 판매될 수 있습니다",
       "releaseWindow": "취소 좌석은 보통 {min}~{max}분 사이 랜덤하게 다시 판매될 수 있습니다.",
       "close": "닫기",
