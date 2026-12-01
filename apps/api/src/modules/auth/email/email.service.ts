@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as Sentry from '@sentry/nestjs';
 import { PasswordResetEmail, getPasswordResetCopy } from './templates/password-reset.js';
 import { isSupportedLocale, type SupportedLocale } from '@grabit/shared';
@@ -33,8 +33,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // auth.service intentionally swallows the result for enumeration defense, so a
 // single transient failure (rate limit, 5xx, network blip) leaves the user
 // without a reset link. Resend documents these classes as retryable; cap at 3
-// attempts with exponential backoff (250ms, 500ms) — total worst-case ~750ms
-// stays well within Cloud Run request lifetime.
+// attempts with exponential backoff. For reset emails, a short provider Retry-After
+// takes precedence and each individual send has a bounded timeout.
 const MAX_SEND_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
 const RETRYABLE_ERROR = (msg: string): boolean =>
@@ -112,29 +112,38 @@ export class EmailService {
 
     const toDomain = to.split('@')[1] ?? 'unknown';
 
+    const idempotencyKey = 'password-reset/' + randomUUID();
     for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
-      // Resend returns { data, error } — it does NOT throw (RESEARCH §Pitfall 2).
-      // Do not wrap in try/catch; branch on `error` instead.
-      const { data, error } = await this.resend.emails.send({
+      // SDK transport failures are error results; preparing a React email can reject before a request.
+      const sendOptions = { idempotencyKey, signal: AbortSignal.timeout(3_000) };
+      const { data, error, headers } = await this.resend.emails.send({
         from: this.from,
         to,
         subject: getPasswordResetCopy(locale).subject,
         react: PasswordResetEmail({ resetLink, locale }),
-      });
+      }, sendOptions).catch(() => ({
+        data: null, headers: null, error: { name: 'email_render_error', statusCode: null, message: 'Unable to prepare password reset email' },
+      }));
 
-      if (!error) {
+      if (!error && data?.id) {
         if (attempt > 1) {
           this.logger.log(`Resend recovered on attempt ${attempt} (toDomain=${toDomain})`);
         }
-        return { success: true, id: data?.id };
+        return { success: true, id: data.id };
       }
 
-      const isFinalAttempt = attempt === MAX_SEND_ATTEMPTS;
-      const isTransient = RETRYABLE_ERROR(error.message);
-
-      if (isFinalAttempt || !isTransient) {
+      const message = error?.message ?? 'Missing email delivery receipt';
+      const status = error?.statusCode;
+      const transient = status == null
+        ? error?.name === 'application_error' || RETRYABLE_ERROR(message)
+        : status >= 500 || error?.name === 'rate_limit_exceeded' || error?.name === 'concurrent_idempotent_requests';
+      // Respect the server's delay; a longer wait belongs to the user's next request.
+      const retryAfterSeconds = Number(headers?.['retry-after']);
+      const delayMs = Math.max(RETRY_BASE_MS * 2 ** (attempt - 1),
+        Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1_000 : 0);
+      if (attempt === MAX_SEND_ATTEMPTS || !transient || delayMs > 2_000) {
         this.logger.error(
-          `Resend send failed for ${toDomain} after ${attempt} attempt(s): ${error.message}`,
+          `Resend send failed for ${toDomain} after ${attempt} attempt(s): ${message}`,
         );
         // [Phase 15 D-11] auth.service intentionally swallows result for enumeration defense; capture here for ops visibility.
         Sentry.withScope((scope) => {
@@ -146,14 +155,13 @@ export class EmailService {
             toDomain,
             attempts: attempt,
           });
-          Sentry.captureException(new Error(`Resend send failed: ${error.message}`));
+          Sentry.captureException(new Error(`Resend send failed: ${message}`));
         });
-        return { success: false, error: error.message };
+        return { success: false, error: message };
       }
 
-      const delayMs = RETRY_BASE_MS * 2 ** (attempt - 1);
       this.logger.warn(
-        `Resend transient error on attempt ${attempt}/${MAX_SEND_ATTEMPTS} (toDomain=${toDomain}): ${error.message} — retrying in ${delayMs}ms`,
+        `Resend transient error on attempt ${attempt}/${MAX_SEND_ATTEMPTS} (toDomain=${toDomain}): ${message} — retrying in ${delayMs}ms`,
       );
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }

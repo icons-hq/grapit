@@ -183,6 +183,7 @@ for (const viewport of VIEWPORTS) {
         sdk: 'unavailable',
       });
       await openNewOrderCheckout(page, '');
+      await expect(page.getByText('선택한 상품 없음')).toBeVisible();
 
       const widgetError = TOSS_CLIENT_KEY
         ? '결제 시스템 로딩에 실패했습니다. 페이지를 새로고침해주세요.'

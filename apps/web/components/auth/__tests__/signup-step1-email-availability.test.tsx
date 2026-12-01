@@ -51,7 +51,7 @@ describe('SignupStep1 email availability', () => {
         '/api/v1/auth/email-availability?email=used%40test.com',
         { showErrorToast: false },
       );
-      expect(screen.getByText('이미 사용 중인 이메일입니다')).toBeInTheDocument();
+      expect(screen.getByText('이 주소로는 가입할 수 없습니다.')).toBeInTheDocument();
     });
   });
 
@@ -68,8 +68,10 @@ describe('SignupStep1 email availability', () => {
         '/api/v1/auth/email-availability?email=used%40test.com',
         { showErrorToast: false },
       );
-      expect(screen.getByText('이미 사용 중인 이메일입니다')).toBeInTheDocument();
+      expect(screen.getByText('이 주소로는 가입할 수 없습니다.')).toBeInTheDocument();
     });
+    expect(screen.getByText(/탈퇴 후 다시 가입하려면/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '비밀번호 찾기' })).toHaveAttribute('href', '/auth/reset-password');
     expect(onComplete).not.toHaveBeenCalled();
   });
 
@@ -85,9 +87,9 @@ describe('SignupStep1 email availability', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await waitFor(() => {
-      expect(screen.getByText('This email is already in use')).toBeInTheDocument();
+      expect(screen.getByText('This address is unavailable for signup.')).toBeInTheDocument();
     });
-    expect(screen.queryByText('이미 사용 중인 이메일입니다')).not.toBeInTheDocument();
+    expect(screen.queryByText('이 주소로는 가입할 수 없습니다.')).not.toBeInTheDocument();
   });
 
   it('allows immediate submit after replacing a duplicate email with an available one', async () => {
@@ -100,7 +102,7 @@ describe('SignupStep1 email availability', () => {
     const user = await fillValidCredentials('used@test.com');
     await user.click(screen.getByRole('button', { name: '다음' }));
     await waitFor(() => {
-      expect(screen.getByText('이미 사용 중인 이메일입니다')).toBeInTheDocument();
+      expect(screen.getByText('이 주소로는 가입할 수 없습니다.')).toBeInTheDocument();
     });
 
     await user.clear(screen.getByLabelText(/이메일/));

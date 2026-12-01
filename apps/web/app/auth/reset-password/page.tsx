@@ -97,6 +97,7 @@ function RequestView({ returnTo }: { returnTo: string | null }) {
             <p className="text-base text-gray-700">
               {copy.sentBody.replace('{email}', sentEmail)}
             </p>
+            <p className="text-sm text-gray-700">{copy.signInHelp}</p>
           </div>
 
           <Button asChild size="lg" className="w-full">
