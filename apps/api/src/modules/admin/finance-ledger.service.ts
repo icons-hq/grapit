@@ -229,11 +229,7 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     const isRequested = before(requestedAt, cutoff);
     // A compensated seat cancellation may erase its command and quote. A later
     // mutable row cannot prove that it was active at this earlier cutoff.
-    // A preserved, later cancellation dates the transition. An erased command alone cannot prove the historical state.
-    const laterCancellation = command?.requestedAt ?? (refund?.requestedAt && quoteContainsTicket(refund, item.id) ? refund.requestedAt.toISOString() : null);
-    const documentedLater = (query.dateBasis === 'activity' || query.dateBasis === 'event_total')
-      && laterCancellation && Date.parse(laterCancellation) > cutoff;
-    const historicalUncertain = !isRequested && !documentedLater && item.updatedAt.getTime() > cutoff;
+    const historicalUncertain = !isRequested && item.updatedAt.getTime() > cutoff;
     if (historicalUncertain) warnings.push('기준 시각 이후 변경된 티켓의 과거 취소 상태를 복원할 수 없습니다. 관련 금액은 미확인이며 취소일 조회에서는 대조 후보로 포함합니다.');
     const quote = full ? quoteItems.find((entry) => entry.ticketItemId === item.id) : null;
     const historicalWithoutQuote = full && item.status === 'active' && !restored && !quote;
@@ -363,11 +359,6 @@ function describePayment(source: PaymentSource, items: Item[], query: FinanceLed
     storedPaymentAmount: payment.amount, storedPaymentCurrency: payment.currency,
     provider: payment.provider, method: payment.method, chargeCurrency, chargeMinor, confirmedCancelMinor, pendingCancelMinor,
     balanceMinor, tickets, warnings };
-}
-
-function quoteContainsTicket(refund: Refund, ticketId: string): boolean {
-  const quote = record(record(refund.providerMetadata).cancellationQuote);
-  return Array.isArray(quote.items) && quote.items.some((item) => record(item).ticketItemId === ticketId);
 }
 
 function refundAttemptAt(refund: Refund | null, cutoff: number) {

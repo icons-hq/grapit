@@ -128,6 +128,21 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
       dataset: 'payments', reason: '조회 이후 변경 확인', expectedVersion: october.body.exportVersions.sales }).expect(409);
   });
 
+  it.each(['event_total', 'activity'])('keeps historical amounts unknown before a later seat request in %s', async (dateBasis) => {
+    const fixture = await sample();
+    const query = { eventId: fixture.eventId, dateBasis, dateFrom: '2026-09-01', dateTo: '2026-09-02', asOf: '2026-09-02T09:00:00Z' };
+    // Only the September 3 command survives. It cannot distinguish an active September 2 seat from a since-restored request.
+    const { body } = await request(app.getHttpServer()).get('/admin/settlement/ledger').query(query).expect(200);
+    expect(body.rows[0].tickets.map((ticket: { state: string }) => ticket.state)).toContain('unknown');
+    expect(body.summary).toMatchObject({ pendingRefundKrw: null, remainingTicketKrw: null, unknownPaymentCount: 1 });
+    expect(body.sales.orderKrw).toMatchObject({ paid: 104000, refunded: null, net: null, closing: null });
+    const file = await request(app.getHttpServer()).post('/admin/settlement/ledger/export').send({
+      query, dataset: 'payments', reason: '이력 미확인 검산', expectedVersion: body.exportVersions.sales }).expect(201);
+    const [header, , payment] = file.text.trim().split('\r\n').map((line: string) => line.split(',').map((cell) => cell.replace(/^"|"$/g, '')));
+    expect(payment![header!.indexOf('환불 처리 중(원)')]).toBe('');
+    expect(payment![header!.indexOf('확인 사항')]).toContain('복원할 수 없습니다');
+  });
+
   it('includes a provider transaction with a later local approval without adding it to the earlier sales period', async () => {
     const fixture = await sample();
     provider.querySettlements.mockResolvedValue([{ paymentKey: fixture.paymentKey, transactionKey: 'documented-sale',
