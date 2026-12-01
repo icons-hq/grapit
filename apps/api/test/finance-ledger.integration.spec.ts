@@ -92,6 +92,42 @@ describe('Finance ledger — authenticated HTTP and PostgreSQL', () => {
     expect(response.body.closingStatus).toBe('not_closed');
   });
 
+  it('reconciles adjacent KST months, a prior-month USD payment and a partial refund when it completes', async () => {
+    const fixture = await sample();
+    const [cancelled] = (await db.select().from(schema.ticketItems).where(eq(schema.ticketItems.paymentId, fixture.paymentId))).filter((item) => item.cancellationCommand);
+    const completedAt = '2026-09-30T15:00:00Z';
+    await db.update(schema.ticketItems).set({ updatedAt: new Date(completedAt), cancelledAt: new Date(completedAt),
+      cancellationCommand: { ...cancelled!.cancellationCommand!, requestedAt: '2026-09-30T14:59:40Z', completedAt },
+    }).where(eq(schema.ticketItems.id, cancelled!.id));
+    const query = { eventId: fixture.eventId, dateBasis: 'activity', asOf: '2026-10-03T12:00:00Z' };
+    const read = (dateFrom: string, dateTo: string, dateBasis = 'activity') => request(app.getHttpServer())
+      .get('/admin/settlement/ledger').query({ ...query, dateFrom, dateTo, dateBasis }).expect(200);
+    const september = await read('2026-09-01', '2026-09-30');
+    expect(september.body.sales.orderKrw).toEqual({ opening: 0, paid: 104000, refunded: 0, net: 104000, closing: 104000 });
+    expect(september.body.summary.pendingRefundKrw).toBe(45000);
+    expect(september.body.summary.pendingExcludedKrw).toBe(7000);
+    expect(september.body.sales.compositionDifferenceKrw).toBe(0);
+    expect(september.body.sales.asOf).toBe('2026-09-30T14:59:59.999Z');
+    const october = await read('2026-10-01', '2026-10-02');
+    expect(october.body.sales.orderKrw).toEqual({ opening: 104000, paid: 0, refunded: 45000, net: -45000, closing: 59000 });
+    expect(october.body.sales.byCurrency[0]).toMatchObject({ currency: 'USD', orderKrw: october.body.sales.orderKrw,
+      chargedMinor: { opening: 8000, paid: 0, refunded: 3461, net: -3461, closing: 4539 } });
+    expect(october.body.sales.compositionDifferenceKrw).toBe(0);
+    const cumulative = await read('2026-10-02', '2026-10-02', 'event_total');
+    expect(cumulative.body.sales.orderKrw).toEqual({ opening: 0, paid: 104000, refunded: 45000, net: 59000, closing: 59000 });
+    const csv = await request(app.getHttpServer()).post('/admin/settlement/ledger/export').send({
+      query: { ...query, dateFrom: '2026-10-01', dateTo: '2026-10-02' }, dataset: 'payments', reason: '월별 검산',
+      expectedVersion: october.body.exportVersions.sales }).expect(201);
+    const [header, scope, payment] = csv.text.trim().split('\r\n').map((line: string) => line.split(',').map((cell) => cell.replace(/^"|"$/g, '')));
+    const exported = Object.fromEntries(header!.map((name: string, index: number) => [name, payment![index]]));
+    expect(scope![0]).toBe('조회 조건');
+    expect(exported).toMatchObject({ '환불 완료(원)': '45000', '기간 중 증감(원)': '-45000', '기간 종료 금액(원)': '59000',
+      '결제 통화': 'USD', '환불 완료(결제 통화)': '34.61', '기간 중 증감(결제 통화)': '-34.61' });
+    await db.update(schema.payments).set({ amount: 103999 }).where(eq(schema.payments.id, fixture.paymentId));
+    await request(app.getHttpServer()).post('/admin/settlement/ledger/export').send({ query: october.body.query,
+      dataset: 'payments', reason: '조회 이후 변경 확인', expectedVersion: october.body.exportVersions.sales }).expect(409);
+  });
+
   it('rejects provider ranges longer than 31 inclusive days before any external request while keeping internal ledger access', async () => {
     const fixture = await sample();
     provider.querySettlements.mockClear();

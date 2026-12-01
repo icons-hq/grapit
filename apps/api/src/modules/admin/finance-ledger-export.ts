@@ -1,8 +1,13 @@
 import type { FinanceLedger, FinanceLedgerExportRequest } from '@grabit/shared';
 import { safeCsvCell, withUtf8Bom } from './csv-export.util.js';
+import { salesCsvRows } from './finance-sales-csv.js';
 
 /** One payment per payment row; ticket and provider exports never repeat order totals. */
 export function financeLedgerCsv(ledger: FinanceLedger, dataset: FinanceLedgerExportRequest['dataset']) {
+  if (ledger.query.dateBasis === 'event_total' || ledger.query.dateBasis === 'activity') {
+    const { context, entries } = salesCsvRows(ledger, dataset);
+    return encodeCsv([context, ...entries.map((entry) => ({ ...context, ...entry }))], entries.length);
+  }
   const context = {
     performance: ledger.performanceTitle, event_id: ledger.query.eventId, showtime_filter: ledger.query.showtimeId ?? 'all',
     date_basis: ledger.query.dateBasis, date_from_kst: ledger.query.dateFrom, date_to_kst: ledger.query.dateTo,
@@ -36,6 +41,11 @@ export function financeLedgerCsv(ledger: FinanceLedger, dataset: FinanceLedgerEx
     { ...context, record_type: 'scope', warnings: ledger.warnings.join(' | ') },
     ...entries.map((entry) => ({ ...context, ...entry })),
   ];
-  const cell = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : safeCsvCell(value);
-  return { csv: withUtf8Bom([columns.map(safeCsvCell).join(','), ...records.map((record) => columns.map((key) => cell(record[key])).join(','))].join('\r\n')), rowCount: entries.length };
+  return encodeCsv(records, entries.length, columns);
+}
+
+function encodeCsv(records: Array<Record<string, unknown>>, rowCount: number,
+  columns = [...new Set(records.flatMap(Object.keys))]) {
+  const cell = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? String(value) : safeCsvCell(value);
+  return { csv: withUtf8Bom([columns.map(safeCsvCell).join(','), ...records.map((record) => columns.map((key) => cell(record[key])).join(','))].join('\r\n')), rowCount };
 }
