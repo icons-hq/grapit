@@ -10,6 +10,7 @@ const SECRET_BINDINGS = [
   ['TOSS_SECRET_KEY', 'toss-secret-key'],
   ['TOSS_OVERSEAS_CARD_SECRET_KEY', 'toss-overseas-card-secret-key'],
   ['TOSS_FOREIGN_EASY_PAY_SECRET_KEY', 'toss-foreign-easy-pay-secret-key'],
+  ['TOSS_FOREIGN_EASY_PAY_LOOKUP_SECRET_KEY', 'toss-foreign-easy-pay-lookup-secret-key'],
   ['QR_TICKET_SECRET', 'qr-ticket-secret'],
   ['QR_TICKET_SECRET_VERSION', 'qr-ticket-secret-version'],
   ['QR_TICKET_SECRET_KEYRING_JSON', 'qr-ticket-secret-keyring-json'],

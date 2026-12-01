@@ -40,12 +40,20 @@ describe('owner-scoped manual payment status check', () => {
   });
   it('discovers a missing return key through the supported foreign-MID ledger and verifies it before applying', async () => {
     const { service, toss, reconcile } = setup({}, null);
+    toss.queryPaymentByOrderId.mockRejectedValue({ code: 'NOT_FOUND_PAYMENT' });
     await expect(service.checkPaymentStatus(request)).resolves.toEqual({ outcome: 'checked' });
-    expect(toss.queryPaymentByOrderId).not.toHaveBeenCalled();
+    expect(toss.queryPaymentByOrderId).toHaveBeenCalledWith('order', expect.objectContaining({ secretKeyScope: 'foreign-easy-pay' }));
     expect(toss.queryTransactions).toHaveBeenCalledWith(expect.objectContaining({
       secretKeyScope: 'foreign-easy-pay', startDate: '2026-11-10T11:50:00', limit: 5000,
     }));
     expect(reconcile).toHaveBeenCalledWith({ ...request, paymentKey: 'found-key' });
+  });
+  it('checks a wallet session by order on a buyer request even before it appears in the transaction ledger', async () => {
+    const { service, toss, reconcile } = setup({}, null);
+    toss.queryPaymentByOrderId.mockResolvedValue({ orderId: 'order', paymentKey: 'expired-wallet-key', status: 'EXPIRED' });
+    await expect(service.checkPaymentStatus(request)).resolves.toEqual({ outcome: 'checked' });
+    expect(reconcile).toHaveBeenCalledWith({ ...request, paymentKey: 'expired-wallet-key' });
+    expect(toss.queryTransactions).not.toHaveBeenCalled();
   });
   it.each(['NOT_FOUND_PAYMENT', 'NOT_FOUND_MERCHANT', 'TIMEOUT'])('keeps an old handoff blocked when lookup fails with %s', async (code) => {
     const { service, toss, reconcile, release, db } = setup({}, null);
@@ -56,6 +64,7 @@ describe('owner-scoped manual payment status check', () => {
   });
   it('reports a successful empty-ledger check without treating it as proof that an async checkout can end', async () => {
     const { service, toss, reconcile, release, db } = setup({}, null);
+    toss.queryPaymentByOrderId.mockRejectedValue({ code: 'NOT_FOUND_PAYMENT' });
     toss.queryTransactions.mockResolvedValue([{ transactionKey: 'other-tx', paymentKey: 'other-key', orderId: 'another-order' }]);
     await expect(service.checkPaymentStatus(request)).resolves.toEqual({ outcome: 'checked' });
     expect(reconcile).not.toHaveBeenCalled(); expect(release).not.toHaveBeenCalled();

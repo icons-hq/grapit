@@ -70,8 +70,8 @@ export function PaymentRecoveryPanel({ reservation, locale, onCheck, checking = 
       </div>
       {asyncWallet && !approved && !ended && !delayed && <p className="text-sm text-muted-foreground">{copy.asyncEstimate}</p>}
       {!approved && !ended && Number.isFinite(deadline) && (
-        <p className="text-sm">{deadlinePassed ? copy.deadlinePassed
-          : `${copy.deadline}: ${formatEventTimeWithKstAnchor(reservation.paymentDeadlineAt, locale, { includeLocalTime: false }).kst}`}</p>
+        <p className="text-sm">{deadlinePassed ? (reservation.addonTicketItemId ? copy.addonDeadlinePassed : copy.deadlinePassed)
+          : `${reservation.addonTicketItemId ? copy.addonDeadline : copy.deadline}: ${formatEventTimeWithKstAnchor(reservation.paymentDeadlineAt, locale, { includeLocalTime: false }).kst}`}</p>
       )}
       {checkedAt ? <p className="text-xs text-muted-foreground">{copy.lastChecked}: <time dateTime={new Date(checkedAt).toISOString()}>{new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(checkedAt)}</time></p> : null}
       {providerUnavailable && <p role="alert" className="text-sm text-amber-800">{copy.providerUnavailable}</p>}

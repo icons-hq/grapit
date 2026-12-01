@@ -36,6 +36,8 @@ test('renders one bounded v2 Job with secret references and managed-demo setting
   ]);
 
   const redisUrl = container.env.find(({ name }) => name === 'REDIS_URL');
+  assert.deepEqual(container.env.find(({ name }) => name === 'TOSS_FOREIGN_EASY_PAY_LOOKUP_SECRET_KEY')?.valueSource.secretKeyRef,
+    { secret: 'toss-foreign-easy-pay-lookup-secret-key', version: 'latest' });
   assert.deepEqual(redisUrl, {
     name: 'REDIS_URL',
     valueSource: {
