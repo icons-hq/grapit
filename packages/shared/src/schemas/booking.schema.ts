@@ -195,6 +195,7 @@ export type BuyerRefundSummary = z.infer<typeof buyerRefundSummarySchema>;
 const addonRefundReceiptSchema = z.object({
   accountCorrectionReservationId: z.string().uuid().nullable().optional(),
   reservationNumber: z.string(), products: addonRefundProductsSchema,
+  paymentMethod: z.string().nullish(), paymentCurrency: z.string().nullish(),
   status: z.enum(['requested', 'sent_to_pg', 'processing_at_pg', 'completed', 'failed']).nullable(),
   refundableAmount: z.number().int().nonnegative().nullable(),
   providerRefund: refundCurrencyAmountSchema.nullable(),

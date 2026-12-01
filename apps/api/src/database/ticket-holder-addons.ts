@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { sql } from 'drizzle-orm';
 import type { BookingAddonSelection, TicketAddonOffer, TicketAddonOptions, TicketAddonOrder } from '@grabit/shared';
 import type { DrizzleDB } from './drizzle.provider.js';
+import { walletAddonRetryHold } from './wallet-addon-retry.js';
 import { consumingAddonHold, countAddonConsumption } from './booking-addon-inventory.js';
 
 type Db = Pick<DrizzleDB, 'execute'>;
@@ -46,15 +47,22 @@ export async function ticketAddonOptions(db: Db, ticketId: string, userId: strin
       (SELECT 1 FROM payments pay WHERE pay.reservation_id = r.id AND pay.paid_at IS NOT NULL))
     ORDER BY r.created_at DESC`);
   if (!ticket.eligible) return { seatKey: ticket.seat_key, offers: [], orders: orders.rows };
+  const ownRetry = sql`r.addon_ticket_item_id = ${ticket.id} AND ${walletAddonRetryHold}`;
   const offers = await db.execute<TicketAddonOffer & Record<string, unknown>>(sql`SELECT a.id, a.display_copy AS "displayCopy", a.price,
     ARRAY(SELECT n FROM generate_series(1,a.max_per_ticket) n WHERE NOT EXISTS
       (SELECT 1 FROM booking_addon_holds h JOIN reservations r ON r.id = h.reservation_id
-       WHERE h.addon_id = a.id AND h.unit_index = n AND ${ticketOrderScope(ticket)})) AS "remainingUnits",
-    greatest(0, a.capacity - (SELECT count(*)::int FROM booking_addon_holds h
-      LEFT JOIN reservations r ON r.id = h.reservation_id LEFT JOIN ticket_items ti
-      ON ti.reservation_id = h.reservation_id AND ti.seat_key = h.seat_key
-      WHERE h.addon_id = a.id AND ${consumingAddonHold})) AS available
-    FROM booking_addons a WHERE a.showtime_id = ${ticket.showtime_id} AND a.active
+       WHERE h.addon_id = a.id AND h.unit_index = n AND ${ticketOrderScope(ticket)})
+      ORDER BY coalesce(n = ANY(stock.retry_slots), false) DESC, n) AS "remainingUnits",
+    greatest(0, a.capacity - stock.used + cardinality(stock.retry_slots)) AS available,
+    cardinality(stock.retry_slots) AS "retryHeldUnits", stock.retry_until AS "retryUntil"
+    FROM booking_addons a CROSS JOIN LATERAL (
+      SELECT count(*)::int AS used,
+        coalesce(array_agg(h.unit_index) FILTER (WHERE ${ownRetry}), ARRAY[]::int[]) AS retry_slots,
+        min(h.expires_at) FILTER (WHERE ${ownRetry}) AS retry_until
+      FROM booking_addon_holds h LEFT JOIN reservations r ON r.id = h.reservation_id
+      LEFT JOIN ticket_items ti ON ti.reservation_id = h.reservation_id AND ti.seat_key = h.seat_key
+      WHERE h.addon_id = a.id AND ${consumingAddonHold}
+    ) stock WHERE a.showtime_id = ${ticket.showtime_id} AND a.active
     AND a.eligible_tier_names ? ${ticket.tier_name} ORDER BY a.sort_order, a.id`);
   return { seatKey: ticket.seat_key, orders: orders.rows, offers: offers.rows };
 }
@@ -93,6 +101,13 @@ async function validateAllocation(db: Db, input: Allocation, ticket: HolderTicke
       WHERE h.addon_id = ${addonId} AND ${ticketOrderScope(ticket)} AND r.id <> ${input.reservationId}
       AND h.unit_index IN (${sql.join(slots.map(slot => sql`${slot}`), sql`, `)}) LIMIT 1`);
     if (occupied.rows.length) throw new ConflictException('이미 구매했거나 결제 중인 애드온 수량입니다.');
+    if (preparing) {
+      // The product lock serializes reallocation with every other buyer. An error in this
+      // prepare rolls back the release and keeps the old receipt and its remaining window.
+      await db.execute(sql`UPDATE booking_addon_holds h SET expires_at = clock_timestamp() FROM reservations r
+        WHERE h.reservation_id = r.id AND r.addon_ticket_item_id = ${ticket.id} AND h.addon_id = ${addonId}
+          AND h.unit_index IN (${sql.join(slots.map(slot => sql`${slot}`), sql`, `)}) AND ${walletAddonRetryHold}`);
+    }
     if (await countAddonConsumption(db, addonId, input.reservationId) + units.length > Number(product['capacity'])) {
       throw new ConflictException('애드온 재고가 부족합니다. 남은 수량을 다시 확인해주세요.');
     }

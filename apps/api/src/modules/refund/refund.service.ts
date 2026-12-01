@@ -51,6 +51,7 @@ import {
   buildFullReservationPaymentCancelRequest,
   canBuildFullReservationPaymentCancelRequest,
   canSubmitPolicyPartialRefund,
+  isUntouchedEscrowDeposit,
   readStoredPaymentCancelRequest,
   readStoredPaymentCancelReceipt,
   withCompletedRefunds,
@@ -90,6 +91,7 @@ type FullReservationCancellationQuote = CancellationQuote;
 
 type RefundRequestActor =
   | { kind: 'user' }
+  | { kind: 'system'; rejectedIdempotencyKey: string }
   | { kind: 'admin'; operatorUserId: string };
 
 export type AdminRefundRequestOptions = Partial<CancellationExpectation> & {
@@ -495,6 +497,91 @@ export class RefundService {
     return this.requestRefundWithContext(context, existingRefund, reason, { kind: 'user' }, expected);
   }
 
+  /** Only called by the worker for an already recorded, definitively rejected request. */
+  async resumeConfirmedEscrowRefund(refundId: string): Promise<void> {
+    const refund = await this.loadRefundById(refundId);
+    const meta = getRefundProviderMetadata(refund.providerMetadata);
+    const command = readStoredPaymentCancelRequest(meta);
+    if (refund.status !== 'failed' || !['NOT_ALLOWED_PARTIAL_REFUND', REFUND_NOT_PARTIAL_CANCELABLE_CODE].includes(refund.resultCode ?? '')
+      || meta.escrowConfirmationRetry === true || !command?.options.sealedRefundAccount || command.options.secretKeyScope !== 'default'
+      || !command.options.cancelAmount || typeof meta.cancelReason !== 'string') return;
+    const context = await this.loadReservationContextByReservationId(refund.reservationId);
+    const { payment, reservation } = context;
+    if (reservation.status !== 'CONFIRMED' || payment.status !== 'DONE' || payment.id !== refund.paymentId
+      || payment.method !== 'VIRTUAL_ACCOUNT' || payment.paymentKey !== command.paymentKey || payment.currency !== 'KRW'
+      || reservation.tossOrderId !== payment.tossOrderId || !reservation.tossOrderId || !payment.paidAt) return;
+    const review = getVirtualAccountRefundReview(refund);
+    const child = Boolean(reservation.addonTicketItemId);
+    const quote = child ? getStoredCancellationQuote(refund) : review?.quote;
+    if (!quote || quote.refundableAmount !== command.options.cancelAmount || quote.originalPaymentAmount !== payment.amount
+      || quote.refundableAmount >= payment.amount || (child && (meta.requestedBy !== 'system'
+        || meta.ticketItemId !== reservation.addonTicketItemId || quote.items.length))) return;
+
+    const current = await this.tossPaymentsClient.queryPayment(command.paymentKey, { secretKeyScope: 'default' });
+    const mid = this.tossPaymentsClient.virtualAccountMid;
+    if (!current.escrowKey || !isUntouchedEscrowDeposit(current, payment, mid, meta.providerRefund)) return;
+    const escrow = await this.tossPaymentsClient.queryEscrow(current.escrowKey);
+    if (escrow.id !== current.escrowKey || escrow.mid !== mid || escrow.targetType !== 'PAYMENT'
+      || escrow.targetId !== payment.paymentKey || escrow.status !== 'CONFIRMED') return;
+
+    if (child) {
+      await this.resumeEscrowAddon(refund, context, quote);
+      return;
+    }
+    // The buyer may have used a restored ticket or bought other add-ons while the escrow was open.
+    // insertRequestedRefund rechecks these conditions under the existing reservation/payment/rights locks.
+    const actor = { kind: 'system', rejectedIdempotencyKey: command.options.idempotencyKey! } as const;
+    const expectedVersion = getRefundProviderMetadata(meta.overrideOptions).expectedBuyerQuoteVersion;
+    const options: AdminRefundRequestOptions = {
+      confirmedPartialRefundAttemptAt: refund.requestedAt.toISOString(),
+      expectedRefundableAmount: quote.refundableAmount, expectedProviderRefundAmountMinor: quote.refundableAmount,
+      ...(typeof expectedVersion === 'string' && { expectedBuyerQuoteVersion: expectedVersion }),
+    };
+    const next = await this.insertRequestedRefund(context, meta.cancelReason, actor, quote, options);
+    if (!next.reused && next.status === 'requested') {
+      await this.runProviderCancelAttempt(context, next, quote, meta.cancelReason, actor);
+    }
+  }
+
+  /** A separately paid add-on has no child ticket to restore. Its parent seat must already be cancelled. */
+  private async resumeEscrowAddon(refund: RefundRecord, context: ReservationRefundContext, quote: CancellationQuote) {
+    const prior = getRefundProviderMetadata(refund.providerMetadata);
+    const previousCommand = readStoredPaymentCancelRequest(prior)!;
+    const attemptId = randomUUID();
+    const command = buildFullReservationPaymentCancelRequest({ payment: context.payment, cancellationQuote: quote,
+      reason: providerRefundReason(attemptId), idempotencyKey: `refund-cancel:${refund.id}:${attemptId}`, cancelRequestIdSeed: attemptId });
+    if (command.options.sealedRefundAccount !== previousCommand.options.sealedRefundAccount || command.options.cancelAmount !== quote.refundableAmount) return;
+    const now = new Date();
+    const next = await this.db.transaction(async tx => {
+      const parent = await tx.execute(sql`SELECT i.id FROM reservations r JOIN payments p ON p.reservation_id = r.id
+        JOIN ticket_items i ON i.id = r.addon_ticket_item_id JOIN reservations owner ON owner.id = i.reservation_id
+        WHERE r.id = ${context.reservation.id} AND p.id = ${refund.paymentId} AND p.payment_key = ${command.paymentKey}
+          AND r.user_id = owner.user_id AND r.showtime_id = i.showtime_id AND r.status = 'CONFIRMED' AND p.status = 'DONE'
+          AND p.amount = ${quote.originalPaymentAmount} AND i.id = ${context.reservation.addonTicketItemId} AND i.status = 'cancelled'
+        FOR UPDATE OF r, p, i`);
+      if (!parent.rowCount) return;
+      const [updated] = await tx.update(refunds).set({
+        status: 'requested', resultCode: 'REQUESTED', resultMessage: '에스크로 구매확정 후 최초 환불 요청을 재개했습니다.',
+        requestedAt: now, retryCount: 0, sentToPgAt: null, processingAtPgAt: null, failedAt: null, failureReason: null,
+        customerServiceCtaVisible: false, updatedAt: now, providerMetadata: {
+          cancelReason: prior.cancelReason, requestedBy: 'system', ticketItemId: context.reservation.addonTicketItemId,
+          reservationNumber: context.reservation.reservationNumber, cancellationQuote: quote, providerRefund: prior.providerRefund,
+          cancelRequest: command, escrowConfirmationRetry: true, originalRequestedAt: refund.requestedAt.toISOString(),
+          previousAttempts: [...(Array.isArray(prior.previousAttempts) ? prior.previousAttempts : []), {
+            requestedAt: refund.requestedAt.toISOString(), failedAt: refund.failedAt?.toISOString(), resultCode: refund.resultCode,
+            cancelRequest: previousCommand, cancellationQuote: quote,
+          }],
+        },
+      }).where(and(eq(refunds.id, refund.id), eq(refunds.status, 'failed'), eq(refunds.resultCode, refund.resultCode!),
+        sql`${refunds.providerMetadata}->'cancelRequest'->'options'->>'idempotencyKey' = ${previousCommand.options.idempotencyKey}`
+      )).returning();
+      return updated;
+    });
+    if (next) await this.runProviderCancelAttempt(context, next, quote, String(prior.cancelReason), {
+      kind: 'system', rejectedIdempotencyKey: previousCommand.options.idempotencyKey!,
+    });
+  }
+
   async requestAdminRefund(
     reservationId: string,
     operatorUserId: string,
@@ -557,7 +644,7 @@ export class RefundService {
 
     const preview = this.buildPreview(context, existingRefund, options);
     if (preview.refundTimeline?.operatorReview && !preview.canRequestRefund) {
-      return { ...preview, blockedReason: '가상계좌 부분환불이 거절되어 운영자 확인 중입니다. 토스에서 원래 금액의 부분환불 가능 여부를 확인하거나, 수수료 면제 승인 후 전액 환불을 선택해주세요.' };
+      return { ...preview, blockedReason: '가상계좌 부분환불이 거절됐습니다. 에스크로 구매확정 등 재개 조건이 확인되면 최초 접수 금액으로 자동 처리합니다. 자동으로 확인할 수 없는 거래는 토스 이력을 대조하세요. 수수료 면제를 승인한 경우에만 전액 환불을 선택하세요.' };
     }
     if (!preview.canRequestRefund || !preview.cancellationQuote) return preview;
     // Same provider amount and PG balance check as the buyer preview, so the operator confirms the exact
@@ -819,7 +906,13 @@ export class RefundService {
           throw new TossPaymentError('NETWORK_ERROR', '결제사 환불 잔액을 확인하지 못했습니다');
         }
         if (isTossCancelCompleted(current, command.options.cancelRequestId, completionOptions)) cancelResult = current;
-        else if (!hasUnchangedCancellationBalance(current, amountSnapshot)) {
+        else if (getRefundProviderMetadata(refund.providerMetadata).escrowConfirmationRetry === true
+          && !isUntouchedEscrowDeposit(current, context.payment, this.tossPaymentsClient.virtualAccountMid, amountSnapshot)) {
+          if (hasProviderCancelForCommand(current, command)) {
+            throw new TossPaymentError('ESCROW_REFUND_IN_PROGRESS', '결제사가 접수한 환불 결과를 확인하고 있습니다.');
+          }
+          throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '에스크로 구매확정 후 원결제 상태가 변경되어 대조가 필요합니다.');
+        } else if (!hasUnchangedCancellationBalance(current, amountSnapshot)) {
           if (isProviderBalanceAboveSnapshot(current, amountSnapshot) && !hasProviderCancelForCommand(current, command)) {
             const restored = await restoreRejectedRefundRights(this.db, refund, {
               code: REFUND_BALANCE_RECONCILIATION_CODE,
@@ -1227,7 +1320,7 @@ export class RefundService {
     requirePartialCancelable = false,
   ): Promise<void> {
     const check = await this.checkProviderRefundBalance(context, cancellationQuote, {
-      audience: actor.kind,
+      audience: actor.kind === 'admin' ? 'admin' : 'user',
       tolerateQueryFailure: true,
       balanceOnly: !requirePartialCancelable,
       requirePartialCancelable,
@@ -1883,8 +1976,12 @@ export class RefundService {
       WHERE r.id = ${context.reservation.id} FOR UPDATE OF r, p`);
     const [existing] = await tx.select().from(refunds).where(eq(refunds.reservationId, context.reservation.id));
     const review = getVirtualAccountRefundReview(existing);
-    if (existing && (!hasRestoredRefundRights(existing) || (review && actor.kind !== 'admin'))) return { ...existing, reused: true };
+    if (existing && (!hasRestoredRefundRights(existing) || (review && actor.kind === 'user'))) return { ...existing, reused: true };
     this.assertReviewedPartialRefund(existing ?? null, options, Boolean(review));
+    if (actor.kind === 'system' && (!review || getRefundProviderMetadata(existing?.providerMetadata).escrowConfirmationRetry === true
+      || readStoredPaymentCancelRequest(existing?.providerMetadata)?.options.idempotencyKey !== actor.rejectedIdempotencyKey)) {
+      throw new ConflictException('에스크로 환불 상태가 변경되었습니다.');
+    }
     const [currentReservation] = await tx.select().from(reservations).where(eq(reservations.id, context.reservation.id));
     const currentItems = await tx.select().from(ticketItems).where(eq(ticketItems.reservationId, context.reservation.id)).for('update');
     if (!currentReservation || currentReservation.status !== 'CONFIRMED'
@@ -1922,9 +2019,9 @@ export class RefundService {
       || (options.expectedProviderRefundAmountMinor !== undefined && options.expectedProviderRefundAmountMinor !== providerRefund.amountMinor)) {
       throw new ConflictException('환불 금액이 변경되었습니다. 견적을 다시 확인해주세요.');
     }
-    if (options.expectedBuyerQuoteVersion !== undefined) {
+    if (options.expectedBuyerQuoteVersion !== undefined || actor.kind === 'system') {
       const summary = await quoteBuyerRefund(tx, currentQuote, currentReservation.fixedCancellationFee);
-      if (summary.version !== options.expectedBuyerQuoteVersion || summary.charges.some(charge => !charge.providerRefund)) {
+      if ((options.expectedBuyerQuoteVersion === undefined ? summary.charges.length > 0 : summary.version !== options.expectedBuyerQuoteVersion) || summary.charges.some(charge => !charge.providerRefund)) {
         throw new ConflictException('환불 금액이 변경되었습니다. 견적을 다시 확인해주세요.');
       }
     }
@@ -1937,12 +2034,13 @@ export class RefundService {
         provider: 'toss_payments',
         resultCode: 'REQUESTED',
         resultMessage:
-          actor.kind === 'admin' ? 'Refund requested by admin' : 'Refund requested by user',
+          actor.kind === 'system' ? 'Escrow purchase confirmation verified' : `Refund requested by ${actor.kind}`,
         providerMetadata: {
           cancelReason: reason,
           reservationNumber: context.reservation.reservationNumber,
           paymentKey: context.payment.paymentKey,
           requestedBy: actor.kind,
+          ...(actor.kind === 'system' && review ? { escrowConfirmationRetry: true, originalRequestedAt: review.requestedAt } : {}),
           overrideOptions: options,
           ...(cancelRequest ? { cancelRequest } : { localOnlyCancellation: true }),
           providerRefund,
@@ -1951,6 +2049,7 @@ export class RefundService {
             ...(Array.isArray(priorMetadata.previousAttempts) ? priorMetadata.previousAttempts : []),
             { requestedAt: existing.requestedAt.toISOString(), failedAt: existing.failedAt?.toISOString(), resultCode: existing.resultCode,
               cancelRequest: priorMetadata.cancelRequest, cancellationQuote: priorMetadata.cancellationQuote,
+              requestedBy: priorMetadata.requestedBy, operatorUserId: priorMetadata.operatorUserId,
               rightsRestoredAt: priorMetadata.rightsRestoredAt },
           ] } : {}),
           ...(cancellationQuote ? { cancellationQuote } : {}),

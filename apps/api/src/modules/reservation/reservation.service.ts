@@ -1695,10 +1695,13 @@ export class ReservationService {
           SELECT coalesce(jsonb_agg(jsonb_build_object(
             'reservationNumber', child.reservation_number, 'products', ${addonRefundProducts(sql`child.id`)},
             'accountCorrectionReservationId', CASE WHEN f.status = 'failed' AND f.result_code = ${ACCOUNT_REQUIRED} THEN child.id END,
+            'paymentMethod', child_payment.method,
+            'paymentCurrency', coalesce(child_payment.provider_charge_currency, child_payment.currency),
             'status', f.status, 'refundableAmount', (f.provider_metadata->'cancellationQuote'->>'refundableAmount')::int,
             'providerRefund', f.provider_metadata->'providerRefund') ORDER BY child.created_at, child.id), '[]'::jsonb)
           FROM ticket_items ti JOIN reservations child ON child.addon_ticket_item_id = ti.id
           LEFT JOIN refunds f ON f.reservation_id = child.id
+          LEFT JOIN payments child_payment ON child_payment.reservation_id = child.id
           WHERE ti.reservation_id = ${reservations.id} AND (${refunds.id} IS NOT NULL OR ${reservations.status} = 'CANCELLED')
             AND (f.id IS NOT NULL OR child.status = 'CONFIRMED'))`,
         ticketAddonAccess: sql<Array<{ ticketItemId: string; hasOrders: boolean }>>`(

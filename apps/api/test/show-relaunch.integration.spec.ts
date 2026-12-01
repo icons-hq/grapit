@@ -27,6 +27,10 @@ import { LOCK_EXPIRED_MESSAGE } from '../src/modules/booking/booking.service.js'
 import { JwtService } from '@nestjs/jwt';
 import type { DrizzleDB } from '../src/database/drizzle.provider.js';
 import * as schema from '../src/database/schema/index.js';
+import { BUYER_CLOSED_MISSING_WALLET } from '../src/modules/payment/wallet-recovery-state.js';
+import { BUYER_RETRYING_WALLET_ADDONS } from '../src/database/wallet-addon-retry.js';
+import { requirePurchasableTicket, reserveTicketAddons, ticketAddonOptions } from '../src/database/ticket-holder-addons.js';
+import { countAddonConsumption } from '../src/database/booking-addon-inventory.js';
 import { noActiveTicketItemOnSeat, isActiveSeatUniqueViolation } from '../src/database/seat-ownership.js';
 import { syncIncludedBenefitEntitlementsForTicketItems } from '../src/database/included-benefit-entitlements.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
@@ -1279,12 +1283,20 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
   it.each(['seat', 'addon'])('closes a repeatedly missing %s order and recovers a late charge without a webhook', async kind => {
     const f = await fixture(), r = await order(f);
     let otherTicket: typeof ticketItems.$inferSelect;
+    let addonId: string;
     if (kind === 'addon') {
       otherTicket = (await ticket(f, '1F:A-2'))[0]!;
       await db.update(reservations).set({ status: 'CONFIRMED' }).where(eq(reservations.id, otherTicket.reservationId));
       await qr.ensureIssuedTicketsForReservation({ reservationId: otherTicket.reservationId, paymentId: otherTicket.paymentId });
       await db.delete(reservationSeats).where(eq(reservationSeats.reservationId, r.id));
       await db.update(reservations).set({ addonTicketItemId: otherTicket.id, addonAmount: r.totalAmount }).where(eq(reservations.id, r.id));
+      const label = { name: 'Photo', description: '' };
+      const displayCopy = { ko: label, en: label, 'zh-CN': label, th: label };
+      const [product] = await db.insert(schema.bookingAddons).values({ showtimeId: f.showtimeId, identity: 'photo',
+        displayCopy, price: r.totalAmount, capacity: 1, eligibleTierNames: ['VIP'] }).returning();
+      addonId = product!.id;
+      await db.insert(schema.bookingAddonHolds).values({ addonId, reservationId: r.id, userId: f.userId,
+        seatKey: otherTicket.seatKey, price: r.totalAmount, displayCopy, expiresAt: new Date(Date.now() - 600_000) });
     }
     const old = new Date(Date.now() - 45 * 60_000), due = new Date(Date.now() - 6 * 60_000);
     await db.update(reservations).set({ checkoutStartedAt: old, createdAt: old, paymentDeadlineAt: due,
@@ -1328,6 +1340,45 @@ describe('Show relaunch — PostgreSQL transaction regressions', () => {
     await expect(service.closeMissingWallet(request)).resolves.toEqual({ ended: true, canKeepSelection: false });
     expect(await detail()).toMatchObject({ status: 'CANCELLED', walletState: 'buyer_closed' });
 
+    if (kind === 'addon') {
+      // Another eligible Ticket Item (even on the same account) cannot take the last unit during the retry.
+      const [competingTicket] = await ticket(f, '1F:B-1');
+      await db.update(reservations).set({ status: 'CONFIRMED' }).where(eq(reservations.id, competingTicket!.reservationId));
+      expect((await ticketAddonOptions(db, competingTicket!.id, f.userId)).offers[0]?.available).toBe(0);
+      const retry = (await ticketAddonOptions(db, otherTicket!.id, f.userId)).offers[0]!;
+      expect(retry).toMatchObject({ available: 1, retryHeldUnits: 1 });
+      const expiry = new Date(retry.retryUntil!);
+      expect(expiry.getTime()).toBeGreaterThan(Date.now());
+      // A legacy closure could have a future timestamp. Deploying the feature must
+      // not retroactively withhold stock that was already released to other buyers.
+      await db.update(reservations).set({ cancelReason: BUYER_CLOSED_MISSING_WALLET }).where(eq(reservations.id, r.id));
+      expect((await detail()).walletState).toBe('buyer_closed');
+      expect((await ticketAddonOptions(db, competingTicket!.id, f.userId)).offers[0]?.available).toBe(1);
+      await service.closeMissingWallet(request);
+      expect(await countAddonConsumption(db, addonId!)).toBe(0);
+      await db.update(reservations).set({ cancelReason: BUYER_RETRYING_WALLET_ADDONS }).where(eq(reservations.id, r.id));
+      // Exercise the passage of the retry deadline without sleeping or touching provider state.
+      await db.update(schema.bookingAddonHolds).set({ expiresAt: new Date(Date.now() - 1_000) })
+        .where(eq(schema.bookingAddonHolds.reservationId, r.id));
+      await service.closeMissingWallet(request);
+      expect((await ticketAddonOptions(db, competingTicket!.id, f.userId)).offers[0]?.available).toBe(1);
+      expect((await ticketAddonOptions(db, otherTicket!.id, f.userId)).offers[0]?.retryHeldUnits).toBe(0);
+      await db.update(schema.bookingAddonHolds).set({ expiresAt: expiry }).where(eq(schema.bookingAddonHolds.reservationId, r.id));
+      expect(await countAddonConsumption(db, addonId!)).toBe(1);
+      const reserve = (ticketId: string, seatKey: string) => db.transaction(async tx => {
+        const parent = await requirePurchasableTicket(tx, ticketId, f.userId, f.showtimeId, true);
+        const id = randomUUID();
+        await tx.insert(reservations).values({ id, userId: f.userId, showtimeId: f.showtimeId, addonTicketItemId: ticketId,
+          reservationNumber: id.slice(0, 28), totalAmount: r.totalAmount, addonAmount: r.totalAmount, tossOrderId: id,
+          cancelDeadline: r.cancelDeadline, paymentDeadlineAt: new Date(Date.now() + 300_000) });
+        await reserveTicketAddons(tx, { ticketId, userId: f.userId, showtimeId: f.showtimeId, reservationId: id,
+          expectedTotal: r.totalAmount }, parent, [{ addonId: addonId!, seatKey, unitIndex: 1 }]);
+      });
+      const attempts = await Promise.allSettled([reserve(competingTicket!.id, competingTicket!.seatKey),
+        reserve(otherTicket!.id, otherTicket!.seatKey)]);
+      expect(attempts.map(result => result.status)).toEqual(['rejected', 'fulfilled']);
+      expect(await countAddonConsumption(db, addonId!)).toBe(1);
+    }
     if (kind === 'seat') {
       otherTicket = (await ticket(f, '1F:A-1'))[0]!;
       await db.update(reservations).set({ status: 'CONFIRMED' }).where(eq(reservations.id, otherTicket.reservationId));

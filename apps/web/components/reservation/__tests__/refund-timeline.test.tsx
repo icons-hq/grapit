@@ -214,6 +214,8 @@ describe('ReservationDetail refund timeline', () => {
     );
 
     expect(screen.getAllByText('환불 실패').length).toBeGreaterThan(0);
+    expect(screen.queryByText('추가 요청 없이 진행 현황을 확인해주세요.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/결제사에서 취소가 완료되었습니다/)).not.toBeInTheDocument();
     expect(screen.getByText(/환불 처리가 지연되었거나 실패했습니다/)).toBeInTheDocument();
     expect(screen.getByText(/고객센터로 문의/)).toBeInTheDocument();
   });

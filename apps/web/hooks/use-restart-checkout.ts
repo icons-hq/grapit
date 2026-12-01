@@ -42,7 +42,9 @@ export function useRestartCheckout(options: {
         void queryClient.invalidateQueries({ queryKey: ['reservations'] });
         void queryClient.invalidateQueries({ queryKey: ['ticket-addons', buyerId, reservation.addonTicketItemId] });
         options.beforeNavigate?.();
-        router.replace(getLocalizedPathname(`/mypage/reservations/${reservation.addonParentReservationId}`, locale));
+        const parentPath = getLocalizedPathname(`/mypage/reservations/${reservation.addonParentReservationId}`, locale);
+        router.replace(reservation.addonTicketItemId
+          ? `${parentPath}?addonTicket=${encodeURIComponent(reservation.addonTicketItemId)}` : parentPath);
         return true;
       }
       const base = getLocalizedPathname(`/booking/${reservation.performanceId}`, locale);

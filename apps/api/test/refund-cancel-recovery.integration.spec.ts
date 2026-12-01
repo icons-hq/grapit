@@ -11,6 +11,7 @@ import type { DrizzleDB } from '../src/database/drizzle.provider.js';
 import * as schema from '../src/database/schema/index.js';
 import { TossPaymentError } from '../src/modules/payment/toss-payments.client.js';
 import { PaymentService } from '../src/modules/payment/payment.service.js';
+import { EscrowRefundReviewWorker } from '../src/modules/refund/escrow-refund-review.worker.js';
 import { RefundService } from '../src/modules/refund/refund.service.js';
 import { AdminBookingService } from '../src/modules/admin/admin-booking.service.js';
 import { PaymentCancellationFinalizerService, JOB_ENQUEUE_FAILED } from '../src/modules/cancellation/payment-cancellation-finalizer.service.js';
@@ -583,6 +584,78 @@ describe('Refund and cancellation recovery — PostgreSQL', () => {
     expect(result.refundTimeline?.currentState).toBe('COMPLETED');
     expect(f.snapshot.balanceAmount).toBe(382000 - expected);
     expect(f.snapshot.cancels).toHaveLength(1);
+  });
+
+  it('automatically resumes a rejected escrow partial refund once after verified purchase confirmation', async () => {
+    const f = await purchase({ ticketCount: 1, price: 380000 });
+    await db.update(payments).set({ method: 'VIRTUAL_ACCOUNT', providerMetadata: { sealedRefundAccount: 'fixture' } })
+      .where(eq(payments.id, f.payment.id));
+    Object.assign(f.snapshot, { mId: 'test-mid', method: '가상계좌', useEscrow: true, escrowKey: 'escrow-fixture', virtualAccount: { refundStatus: 'NONE' } });
+    let denied = true;
+    const escrow = { id: 'escrow-fixture', targetId: f.payment.paymentKey, mid: 'test-mid', targetType: 'PAYMENT', status: 'IN_PROGRESS' };
+    const toss = { ...provider(f.snapshot, { fail: () => denied ? new TossPaymentError('NOT_ALLOWED_PARTIAL_REFUND', '부분환불 거절', 403) : null }),
+      virtualAccountMid: 'test-mid', queryEscrow: vi.fn(async () => ({ ...escrow })) };
+    const service = new RefundService(db, toss as never, finalizer());
+    await service.requestRefund(f.reservation.id, f.userId, '예매 취소');
+    const first = await refundOf(f.reservation.id);
+    expect(first.status).toBe('failed');
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    await service.resumeConfirmedEscrowRefund(first.id);
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    escrow.status = 'CONFIRMED';
+    escrow.targetId = 'other-payment';
+    await service.resumeConfirmedEscrowRefund(first.id);
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    escrow.targetId = f.payment.paymentKey;
+    denied = false;
+    // A used credential or a bank-side refund still pending may not be resubmitted.
+    await db.update(ticketItems).set({ admissionState: 'entered' }).where(eq(ticketItems.id, f.items[0]!.id));
+    await expect(service.resumeConfirmedEscrowRefund(first.id)).rejects.toThrow('입장');
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    await db.update(ticketItems).set({ admissionState: 'not_entered' }).where(eq(ticketItems.id, f.items[0]!.id));
+    Object.assign(f.snapshot, { virtualAccount: { refundStatus: 'PENDING' } });
+    await service.resumeConfirmedEscrowRefund(first.id);
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
+    Object.assign(f.snapshot, { virtualAccount: { refundStatus: 'NONE' } });
+    const worker = new EscrowRefundReviewWorker(db, new ConfigService(), service);
+    await Promise.all([worker.sweep(), worker.sweep(), service.resumeConfirmedEscrowRefund(first.id)]);
+    expect((await refundOf(f.reservation.id)).status).toBe('completed');
+    expect((await service.getRefundPreview(f.reservation.id, f.userId)).refundTimeline?.requestedAt).toBe(first.requestedAt.toISOString());
+    expect(f.snapshot.balanceAmount).toBe(2000);
+    expect(f.snapshot.cancels).toHaveLength(1);
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-drives an independently paid add-on only for its already cancelled ticket after escrow confirmation', async () => {
+    const f = await purchase({ ticketCount: 1, showtimeAt: new Date(Date.now() + 4 * 86400000) });
+    const id = randomUUID();
+    const [addon] = await db.insert(reservations).values({
+      userId: f.userId, showtimeId: f.showtime.id, addonTicketItemId: f.items[0]!.id,
+      reservationNumber: id.slice(0, 28), tossOrderId: id, status: 'CONFIRMED', totalAmount: 50000, addonAmount: 50000,
+      cancelDeadline: f.reservation.cancelDeadline,
+    }).returning();
+    const [paid] = await db.insert(payments).values({ reservationId: addon!.id, paymentKey: 'pay-' + id, tossOrderId: id,
+      amount: 50000, method: 'VIRTUAL_ACCOUNT', paidAt: new Date(), status: 'DONE', providerMetadata: { sealedRefundAccount: 'fixture' },
+    }).returning();
+    const original = new RefundService(db, provider(f.snapshot) as never, finalizer());
+    await original.requestRefund(f.reservation.id, f.userId, '예매 취소');
+    const child = await refundOf(addon!.id);
+    const snapshot = { paymentKey: paid!.paymentKey, orderId: id, method: '가상계좌', mId: 'test-mid', useEscrow: true,
+      escrowKey: 'escrow-' + id, virtualAccount: { refundStatus: 'NONE' }, currency: 'KRW', status: 'DONE',
+      totalAmount: 50000, balanceAmount: 50000, isPartialCancelable: false, cancels: [] };
+    const toss = { ...provider(snapshot), virtualAccountMid: 'test-mid', queryEscrow: vi.fn(async () => ({
+      targetType: 'PAYMENT', mid: 'test-mid', targetId: paid!.paymentKey, id: snapshot.escrowKey, status: 'CONFIRMED',
+    })) };
+    const retry = new RefundCancelRetryWorker(db, toss as never, finalizer());
+    await retry.handleJob({ refundId: child.id, attempt: 1 });
+    expect((await refundOf(addon!.id)).status).toBe('failed');
+    snapshot.isPartialCancelable = true;
+    const service = new RefundService(db, toss as never, finalizer());
+    const worker = new EscrowRefundReviewWorker(db, new ConfigService(), service);
+    await Promise.all([worker.sweep(), worker.sweep()]);
+    expect((await refundOf(addon!.id)).status).toBe('completed');
+    expect(snapshot.balanceAmount).toBe(10000);
+    expect(toss.cancelPayment).toHaveBeenCalledTimes(1);
   });
 
   it('routes a frozen escrow refund to review once when the retry worker observes a partial-refund restriction', async () => {

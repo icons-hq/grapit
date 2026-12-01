@@ -86,6 +86,7 @@ export interface TossPaymentResponse {
   transfer?: { settlementStatus?: string | null } | null;
   virtualAccount?: {
     customerName?: string | null; depositorName?: string | null;
+    refundStatus?: string | null;
     settlementStatus?: string | null;
     bankCode?: string; accountNumber?: string; dueDate?: string;
     expired?: boolean; refundReceiveAccount?: { bankCode: string; accountNumber: string; holderName: string } | null;
@@ -111,12 +112,12 @@ export interface TossPaymentRequestOptions {
  * Lookup/cancel snapshots are also used in refund ledgers and diagnostics. */
 function minimizeVirtualAccountSnapshot(payment: TossPaymentResponse): TossPaymentResponse {
   if (!payment?.virtualAccount) return payment;
-  const { bankCode, dueDate, settlementStatus, expired } = payment.virtualAccount;
+  const { bankCode, dueDate, settlementStatus, expired, refundStatus } = payment.virtualAccount;
   return { paymentKey: payment.paymentKey, orderId: payment.orderId, method: payment.method,
     mId: payment.mId, currency: payment.currency, totalAmount: payment.totalAmount, balanceAmount: payment.balanceAmount,
     status: payment.status, lastTransactionKey: payment.lastTransactionKey, approvedAt: payment.approvedAt, isPartialCancelable: payment.isPartialCancelable,
     useEscrow: payment.useEscrow, escrowKey: payment.escrowKey,
-    cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired } };
+    cancels: payment.cancels, virtualAccount: { bankCode, dueDate, settlementStatus, expired, refundStatus } };
 }
 
 export interface TossSettlementQueryOptions extends TossPaymentRequestOptions {

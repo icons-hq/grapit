@@ -13,7 +13,9 @@ const messages = {
     next: '다음 자동 확인 예정', report: '금액이 차감됐어요',
     opened: '운영팀에 확인 요청이 접수됐습니다.', reported: '차감 신고가 접수됐습니다.',
     reportError: '접수 여부를 확인할 수 없습니다. 다시 시도해 주세요.',
-    rebook: '같은 회차 다시 예매', retryAddon: '추가 구매 다시 보기',
+    rebook: '같은 회차 다시 예매', retryAddon: '추가 구매 재고 확인',
+    addonAvailability: '원래 티켓에서 현재 재고를 확인해 주세요. 매진된 추가 구매 상품은 수량이 다시 풀리면 선택할 수 있습니다.',
+    closeAddon: '이 주문 종료하고 애드온 다시 결제', addonRetryWindow: '주문을 종료하면 기존 티켓에서 이 주문이 확보한 수량을 한 번의 결제 기한 동안 다시 선택할 수 있습니다.',
     notice: '예매 상세에서 최신 상태와 가능한 조치를 확인해 주세요.',
   },
   en: {
@@ -28,7 +30,9 @@ const messages = {
     next: 'Next scheduled check', report: 'My wallet was charged',
     opened: 'Our support team has received this case.', reported: 'Your charge report was received.',
     reportError: 'We could not confirm your report. Please try again.',
-    rebook: 'Book this showtime again', retryAddon: 'View add-ons again',
+    rebook: 'Book this showtime again', retryAddon: 'Check add-on availability',
+    addonAvailability: 'Check current availability on your original ticket. Sold-out add-ons can be selected when a unit becomes available again.',
+    closeAddon: 'Close this order and retry the add-on payment', addonRetryWindow: 'After you close this order, its add-ons will be held on your original ticket for one checkout window.',
     notice: 'Open your booking for its current status and available actions.',
   },
   'zh-CN': {
@@ -43,7 +47,9 @@ const messages = {
     next: '预计下次自动查询时间', report: '我的钱包已扣款',
     opened: '客服已收到核查请求。', reported: '已收到您的扣款反馈。',
     reportError: '暂时无法确认是否提交成功，请重试。',
-    rebook: '重新预订同一场次', retryAddon: '重新查看加购项目',
+    rebook: '重新预订同一场次', retryAddon: '查看加购库存',
+    addonAvailability: '请到原门票查看当前库存。已售罄的加购项目有余量时可再次选择。',
+    closeAddon: '关闭此订单并重新支付加购项目', addonRetryWindow: '关闭订单后，原订单已锁定的加购数量将为您的原门票保留一个支付时限。',
     notice: '请打开订单详情，查看最新状态和可执行的操作。',
   },
   th: {
@@ -58,7 +64,9 @@ const messages = {
     next: 'กำหนดตรวจสอบอัตโนมัติครั้งถัดไป', report: 'เงินถูกหักจากกระเป๋าแล้ว',
     opened: 'ทีมงานได้รับคำขอตรวจสอบแล้ว', reported: 'ได้รับแจ้งการหักเงินแล้ว',
     reportError: 'ไม่สามารถยืนยันว่าได้รับแจ้งแล้ว กรุณาลองอีกครั้ง',
-    rebook: 'จองรอบนี้อีกครั้ง', retryAddon: 'ดูรายการเสริมอีกครั้ง',
+    rebook: 'จองรอบนี้อีกครั้ง', retryAddon: 'ตรวจสอบจำนวนสิทธิพิเศษที่ยังว่าง',
+    addonAvailability: 'ตรวจสอบจำนวนสิทธิพิเศษที่ยังว่างได้ที่บัตรใบเดิม หากสิทธิพิเศษหมดแล้ว จะเลือกได้อีกครั้งเมื่อมีจำนวนว่าง',
+    closeAddon: 'ปิดคำสั่งซื้อนี้แล้วชำระค่าสิทธิพิเศษอีกครั้ง', addonRetryWindow: 'เมื่อปิดคำสั่งซื้อนี้ ระบบจะเก็บจำนวนสิทธิพิเศษเดิมไว้ให้บัตรใบเดิมของคุณเป็นเวลาหนึ่งรอบชำระเงิน',
     notice: 'เปิดรายละเอียดการจองเพื่อดูสถานะล่าสุดและขั้นตอนถัดไป',
   },
 } satisfies Record<SupportedLocale, Record<string, string>>;

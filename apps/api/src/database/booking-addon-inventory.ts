@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { walletAddonRetryHold } from './wallet-addon-retry.js';
 import { sql } from 'drizzle-orm';
 import type { BookingAddonSelection, FloorAwareSeatSelection } from '@grabit/shared';
 import type { DrizzleDB } from './drizzle.provider.js';
@@ -27,6 +28,7 @@ export async function deleteUnusedBookingAddons(db: Db, performanceId: string, i
 export const consumingAddonHold = sql`(
   (h.reservation_id IS NULL AND h.expires_at > clock_timestamp())
   OR r.status = 'PENDING_PAYMENT'
+  OR ${walletAddonRetryHold}
   OR (r.status = 'CONFIRMED' AND (ti.id IS NULL OR ti.status IN ('active', 'cancellation_pending')))
 )`;
 

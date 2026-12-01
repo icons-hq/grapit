@@ -43,6 +43,7 @@ import {
   buildFullPaymentCancelRequest,
   buildFullReservationPaymentCancelRequest,
   canSubmitPolicyPartialRefund,
+  isUntouchedEscrowDeposit,
   readStoredPaymentCancelRequest,
   hasProviderCancelForCommand,
   hasUnchangedCancellationBalance,
@@ -436,6 +437,10 @@ export class RefundCancelRetryWorker implements OnModuleInit, OnModuleDestroy {
         throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '결제사가 중단한 취소 요청의 잔액을 대조해야 합니다');
       }
 
+      if (getRefundProviderMetadata(context.refund.providerMetadata).escrowConfirmationRetry === true
+        && !isUntouchedEscrowDeposit(queried, context.payment, this.tossPaymentsClient.virtualAccountMid, amountSnapshot)) {
+        throw new TossPaymentError(REFUND_BALANCE_RECONCILIATION_CODE, '에스크로 구매확정 후 원결제 상태가 변경되어 대조가 필요합니다.');
+      }
       // A POST must use the exact balance frozen before the first attempt and stay within the provider's
       // idempotency window. A higher provider balance proves this command never applied.
       if (amountSnapshot && !hasUnchangedCancellationBalance(queried, amountSnapshot)) {
