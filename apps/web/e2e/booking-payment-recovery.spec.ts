@@ -387,6 +387,38 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
+test('wallet deadlines update in an open tab without a reload', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  const order = preparedOrder(now, {
+    checkoutPaymentMethod: { method: 'FOREIGN_EASY_PAY', provider: 'ALIPAY_PLUS', currency: 'USD' },
+    checkoutStartedAt: new Date(now - 60_000).toISOString(),
+    paymentDeadlineAt: new Date(now + 60_000).toISOString(),
+    showDateTime: new Date(now + 180_000).toISOString(),
+  });
+  await mockResumedOrder(page, order, { prepare: 0, branch: 0 });
+  let expired = false;
+  await page.route('**/api/v1/reservations?orderId=**', route => fulfillJson(route, 200, {
+    ...order, walletState: expired ? 'expired' : 'checking', status: expired ? 'FAILED' : 'PENDING_PAYMENT',
+  }));
+  await page.route('**/api/v1/payments/status-check', route => {
+    expired = true;
+    return fulfillJson(route, 200, { outcome: 'checked' });
+  });
+
+  await page.goto(`/zh-CN/booking/${PERFORMANCE_ID}/confirm?resumeOrderId=${ORDER_ID}`);
+  await expect(page.getByRole('heading', { name: '正在核实支付结果' })).toBeVisible();
+  const deadlineNotice = page.getByText('座位保留时间已过，请先确认付款结果。');
+  await expect(deadlineNotice).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await expect(deadlineNotice).toBeVisible();
+  await page.getByRole('button', { name: '重新查询付款状态' }).click();
+  const rebook = page.getByRole('button', { name: '重新预订同一场次' });
+  await expect(rebook).toBeVisible();
+  await page.clock.fastForward(120_000);
+  await expect(rebook).toHaveCount(0);
+});
+
 const SHOWTIME_CLOSED = '이미 시작된 회차는 예매할 수 없습니다.';
 const METHOD_NOT_ALLOWED = '이 공연에서 사용할 수 없는 결제수단입니다. 다른 결제수단을 선택해 주세요.';
 

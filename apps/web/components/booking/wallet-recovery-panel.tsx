@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { getWalletRecoveryCopy, type ReservationDetail, type SupportedLocale } from '@grabit/shared';
 import { getPaymentRecoveryCopy } from '@/lib/booking/payment-recovery-copy';
 import { getCheckoutCopy } from '@/lib/booking/checkout-copy';
+import { parseServerDeadline } from '@/lib/booking/queue-access';
+import { useServerTimeReached } from '@/hooks/use-server-clock';
 import { apiClient } from '@/lib/api-client';
 import { getLocalizedPathname } from '@/components/i18n/locale-switcher';
 import { Button } from '@/components/ui/button';
@@ -32,7 +34,10 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
   const reported = review?.chargeReported || report === 'received';
   const lastCheck = Math.max(checkedAt ?? 0, Date.parse(review?.checkedAt ?? '') || 0);
   const date = (value: string | number) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
-  const futureShow = !reservation.showDateTime || Date.parse(reservation.showDateTime) > Date.now();
+  const showtime = parseServerDeadline(reservation.showDateTime);
+  const showStarted = useServerTimeReached(showtime);
+  const deadlinePassed = useServerTimeReached(parseServerDeadline(reservation.paymentDeadlineAt));
+  const futureShow = !reservation.showDateTime || (showtime !== null && !showStarted);
   const canRebook = futureShow && (state === 'expired' || state === 'ended' || state === 'refunded') && onReselect;
 
   async function reportCharge() {
@@ -47,8 +52,7 @@ export function WalletRecoveryPanel({ reservation, locale, onCheck, checking, ch
     <h2 className="text-lg font-semibold">{copy[state]}</h2>
     {(state === 'checking' || state === 'finalizing') && <>
       <p>{copy.tracking}</p>
-      {reservation.paymentDeadlineAt && Date.parse(reservation.paymentDeadlineAt) <= Date.now() &&
-        <p className="text-sm">{recovery.deadlinePassed}</p>}
+      {deadlinePassed && <p className="text-sm">{recovery.deadlinePassed}</p>}
       {lastCheck > 0 && <p className="text-sm">{recovery.lastChecked} · {date(lastCheck)}</p>}
       {review?.nextCheckAt && <p className="text-sm">{copy.next} · {date(review.nextCheckAt)}</p>}
       {(reported || review?.supportOpened) && <p role="status">{reported ? copy.reported : copy.opened}</p>}
