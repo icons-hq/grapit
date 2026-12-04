@@ -59,6 +59,11 @@ export const ROUTE_THROTTLES = {
   analyticsEvents: { limit: 60, ttl: MINUTE_MS },
   analyticsIdentify: { limit: 10, ttl: MINUTE_MS },
   /**
+   * GET/POST /internal/ax/data per client IP, counted before the bearer secret is checked.
+   * AX reads one page at a time, at most 60 pages per run every 10 minutes.
+   */
+  axRead: { limit: 120, ttl: MINUTE_MS },
+  /**
    * POST /auth/refresh with a refresh cookie, per client IP. AuthInitializer
    * refreshes on every full page load, so a shared NAT needs headroom. A
    * request without the cookie is a no-op 204 and skips throttling

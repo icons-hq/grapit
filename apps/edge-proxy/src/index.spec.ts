@@ -3,6 +3,7 @@ import worker, {
   EDGE_CLIENT_IP_HEADER,
   EDGE_SECRET_HEADER,
   buildOriginRequest,
+  isAxReadPath,
   resolveOrigin,
   rewriteOriginRedirect,
 } from './index.js';
@@ -254,5 +255,41 @@ describe('origin routing', () => {
 
     expect(response.status).toBe(421);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 on the AX read route unless the visitor IP is an allowed AX address', async () => {
+    const send = vi.fn(async () => new Response('rows'));
+    vi.stubGlobal('fetch', send);
+    const call = (path: string, ip: string | null, allowed?: string) =>
+      worker.fetch(
+        new Request(`https://api.heygrabit.com${path}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer fixture', ...(ip ? { 'cf-connecting-ip': ip } : {}) },
+        }),
+        { ...env, ...(allowed === undefined ? {} : { AX_READ_ALLOWED_IPS: allowed }) },
+      );
+
+    const closed = await call('/api/v1/internal/ax/data', '203.0.113.7');
+    expect(closed.status).toBe(404);
+    expect(closed.headers.get('cache-control')).toBe('no-store');
+    expect((await call('/api/v1/internal/ax/data', '198.51.100.9', '203.0.113.7, 2001:db8::1')).status).toBe(404);
+    expect((await call('/api/v1/internal/ax/data', null, '203.0.113.7')).status).toBe(404);
+    expect((await call('/API/v1/Internal/AX/data', '198.51.100.9', '203.0.113.7')).status).toBe(404);
+    expect((await call('/api/v1/internal/%61x/data', '198.51.100.9', '203.0.113.7')).status).toBe(404);
+    expect((await call('/api//v1/internal/ax', '198.51.100.9', '203.0.113.7')).status).toBe(404);
+    expect(send).not.toHaveBeenCalled();
+
+    expect(await (await call('/api/v1/internal/ax/data', '203.0.113.7', '203.0.113.7, 2001:db8::1')).text()).toBe('rows');
+    expect(await (await call('/api/v1/internal/ax/data', '2001:DB8::1', '203.0.113.7, 2001:db8::1')).text()).toBe('rows');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves every other API path open', async () => {
+    const send = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', send);
+    expect(isAxReadPath('/api/v1/internal/axis')).toBe(false);
+    expect(isAxReadPath('/api/v1/health')).toBe(false);
+    const response = await worker.fetch(new Request('https://api.heygrabit.com/api/v1/internal/axis'), env);
+    expect(await response.text()).toBe('ok');
   });
 });

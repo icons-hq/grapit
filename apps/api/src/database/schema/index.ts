@@ -125,3 +125,4 @@ export * from './qr-reminder-deliveries.js';
 export * from './toss-escrow-deliveries.js';
 export * from './booking-addons.js';
 export * from './audience.js';
+export { axReadLog } from './ax-read-log.js';
