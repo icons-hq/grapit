@@ -8,5 +8,11 @@ declare namespace Cloudflare {
      */
     EDGE_PROXY_SHARED_SECRET?: string;
     ORIGIN_ROUTE_KEY?: string;
+    /**
+     * Comma-separated addresses allowed to call the AX read route
+     * (`wrangler secret put AX_READ_ALLOWED_IPS --env production`). A secret so the
+     * company's egress address stays out of the repository. Unset: the route answers 404.
+     */
+    AX_READ_ALLOWED_IPS?: string;
   }
 }

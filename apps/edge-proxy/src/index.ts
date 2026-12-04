@@ -8,6 +8,36 @@ export const EDGE_CLIENT_IP_HEADER = 'x-grabit-client-ip';
 const ORIGIN_ROUTE_HEADER = 'x-grabit-origin-secret';
 const CLOUD_RUN_AFFINITY_COOKIE = 'GAESA';
 
+const AX_READ_PATH = '/api/v1/internal/ax';
+
+/**
+ * The AX read route (apps/api/src/modules/ax-read) exports business tables to
+ * the company's internal platform. Besides its bearer secret, it is reachable
+ * only from the addresses in AX_READ_ALLOWED_IPS (comma-separated, exact
+ * match on the visitor IP Cloudflare observed). Express matches routes
+ * case-insensitively, so the path is compared after decoding, lowercasing and
+ * collapsing repeated slashes.
+ */
+export function isAxReadPath(pathname: string): boolean {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed escapes never match an Express route; compare the raw path.
+  }
+  const normalized = decoded.toLowerCase().replace(/\/+/g, '/');
+  return normalized === AX_READ_PATH || normalized.startsWith(`${AX_READ_PATH}/`);
+}
+
+export function isAllowedAxReader(request: Request, allowed: string | undefined): boolean {
+  const clientIp = request.headers.get('cf-connecting-ip')?.trim().toLowerCase();
+  if (!clientIp) return false;
+  return (allowed ?? '')
+    .split(',')
+    .map(ip => ip.trim().toLowerCase())
+    .some(ip => ip.length > 0 && ip === clientIp);
+}
+
 function isSocketPath(pathname: string): boolean {
   return pathname === '/socket.io' || pathname.startsWith('/socket.io/');
 }
@@ -142,6 +172,11 @@ async function proxy(request: Request, env: Env): Promise<Response> {
       status: 421,
       headers: { 'cache-control': 'no-store' },
     });
+  }
+
+  // Unset AX_READ_ALLOWED_IPS keeps the route closed. 404 hides it from everyone else.
+  if (origin === env.API_ORIGIN && isAxReadPath(incomingUrl.pathname) && !isAllowedAxReader(request, env.AX_READ_ALLOWED_IPS)) {
+    return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
   }
 
   // Only the API consumes the edge identity headers; keep the secret off the Web origin.
